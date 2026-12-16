@@ -45,18 +45,11 @@ public final class TransformStage implements Stage {
     static final String LAYER_JITPACK_URL = "https://jitpack.io";
 
     /**
-     * Single source of truth for the layer's remote (JitPack) version, used
-     * both as {@link Config}'s default and when emitting the dependency into
-     * the output build file.
+     * Single source of truth for the unified layer's remote (JitPack) version,
+     * used both as {@link Config}'s default and when emitting the dependency
+     * into the output build file.
      */
-    public static final String DEFAULT_REMOTE_LAYER_VERSION = "v2.4.4";
-
-    /**
-     * Single source of truth for the Minecraft API layer's remote (JitPack)
-     * version, used both as {@link Config}'s default and when emitting the
-     * dependency into the output build file.
-     */
-    public static final String DEFAULT_REMOTE_MINECRAFT_LAYER_VERSION = "v1.1.0";
+    public static final String DEFAULT_REMOTE_LAYER_VERSION = "v1.0.0";
 
     /** Entrypoint key in the generated fabric.mod.json naming the @Mod class. */
     static final String FORGE_MOD_CLASS_ENTRYPOINT = "mtn:forge-mod-class";
@@ -294,23 +287,22 @@ public final class TransformStage implements Stage {
     // ---------------- 4d helper ----------------
 
     /**
-     * Adds the compatibility layer dependencies to the output build file
+     * Adds the compatibility layer dependency to the output build file
      * ({@code build.gradle} — Loom's Groovy template), prefixed with
-     * {@link #LAYER_COMMENT}. Idempotent: no-op when all dependency lines
-     * are already present.
+     * {@link #LAYER_COMMENT}. Idempotent: no-op when the dependency line
+     * is already present.
      *
-     * <p>Two dependencies are wired, mirroring the two-layer split:
+     * <p>The unified layer artifact:
      * <ul>
-     *   <li>{@code com.github.ftinclarp:MTN-forge-layer:<version>} — the FML
-     *       /{@code cpw.mods.fml.*} shim</li>
-     *   <li>{@code com.github.ftinclarp:MTN-minecraft-layer:<version>} — the
-     *       {@code net.minecraft.*} API stand-ins</li>
+     *   <li>{@code com.github.ftinclarp:MTN-layer-1.7.10:<version>} —
+     *       FML shim ({@code cpw.mods.fml.*}) + Minecraft API stand-ins
+     *       ({@code net.minecraft.*})</li>
      * </ul>
-     * When {@code useLocalLayer}, both come from the local Maven repo
-     * ({@code mavenLocal()}) using the configured local versions — a fast
+     * When {@code useLocalLayer}, it comes from the local Maven repo
+     * ({@code mavenLocal()}) using the configured local version — a fast
      * dev loop with {@code publishToMavenLocal}, avoiding a JitPack rebuild
      * wait. Otherwise (default) JitPack is used with the remote release
-     * versions.
+     * version.
      */
     private void wireLayerIntoBuild(Path outputDir, Config config) {
         Path buildFile = outputDir.resolve("build.gradle");
@@ -324,24 +316,16 @@ public final class TransformStage implements Stage {
         try {
             String text = Files.readString(buildFile, StandardCharsets.UTF_8);
             boolean local = config.useLocalLayerOrFalse();
-            String forgeCoord = "com.github.ftinclarp:MTN-forge-layer:"
+            String layerCoord = "com.github.ftinclarp:MTN-layer-1.7.10:"
                     + (local ? config.effectiveLocalLayerVersion() : config.effectiveRemoteLayerVersion());
-            String minecraftCoord = "com.github.ftinclarp:MTN-minecraft-layer:"
-                    + (local ? config.effectiveLocalMinecraftLayerVersion()
-                             : config.effectiveRemoteMinecraftLayerVersion());
             // The wiring is an idempotent upsert: a previous run (or a previous
             // layer version) may have left a modImplementation line for the same
             // artifact. Strip every such line so switching versions never leaves
             // stale duplicates behind, then insert the current coordinate once.
-            Pattern oldForge = Pattern.compile(
-                    "^\\s*modImplementation\\s+\"com\\.github\\.ftinclarp:MTN-forge-layer:[^\"]*\"\\s*$",
+            Pattern oldLayer = Pattern.compile(
+                    "^\\s*modImplementation\\s+\"com\\.github\\.ftinclarp:MTN-layer-1.7.10:[^\"]*\"\\s*$",
                     Pattern.MULTILINE);
-            Pattern oldMinecraft = Pattern.compile(
-                    "^\\s*modImplementation\\s+\"com\\.github\\.ftinclarp:MTN-minecraft-layer:[^\"]*\"\\s*$",
-                    Pattern.MULTILINE);
-            String stripped = text
-                    .replaceAll(oldForge.pattern(), "")
-                    .replaceAll(oldMinecraft.pattern(), "");
+            String stripped = text.replaceAll(oldLayer.pattern(), "");
 
             boolean needsRepoLifecycle = false;
             String repoBlock;
@@ -358,9 +342,7 @@ public final class TransformStage implements Stage {
                 warped = insertAfterBlockLine(warped, "repositories {", repoBlock);
             }
             warped = insertAfterBlockLine(warped, "dependencies {",
-                    LAYER_COMMENT + "\n\tmodImplementation \"" + forgeCoord + "\"");
-            warped = insertAfterBlockLine(warped, "dependencies {",
-                    LAYER_COMMENT + "\n\tmodImplementation \"" + minecraftCoord + "\"");
+                    LAYER_COMMENT + "\n\tmodImplementation \"" + layerCoord + "\"");
             Files.writeString(buildFile, warped, StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new TransformException("failed to wire layer into " + buildFile + ": " + e.getMessage(), e);
@@ -436,7 +418,7 @@ public final class TransformStage implements Stage {
         root.put("environment", "*");
 
         ObjectNode entrypoints = root.putObject("entrypoints");
-        // The layer mod (MTN-forge-layer) already declares "main":
+        // The unified layer mod (MTN-layer-1.7.10) already declares "main":
         // ["mtn.forge_layer.FabricEntry"] in its own fabric.mod.json, so
         // Fabric calls FabricEntry.onInitialize once — from the layer mod.
         // getEntrypointContainers() enumerates all mods, so the ported mod's

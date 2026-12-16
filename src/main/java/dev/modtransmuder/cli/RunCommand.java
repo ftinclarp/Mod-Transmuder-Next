@@ -277,9 +277,7 @@ public final class RunCommand implements Callable<Integer> {
                 raw.verbose(),
                 raw.useLocalLayer(),
                 raw.localLayerVersion(),
-                raw.remoteLayerVersion(),
-                raw.localMinecraftLayerVersion(),
-                raw.remoteMinecraftLayerVersion());
+                raw.remoteLayerVersion());
     }
 
     private JsonNode readRewriteDataFile() {

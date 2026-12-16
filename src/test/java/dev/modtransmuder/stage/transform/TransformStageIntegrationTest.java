@@ -49,8 +49,9 @@ class TransformStageIntegrationTest {
         Path out = tmp.resolve("out");
         Config config = new Config(
                 "https://example.com/template.zip", out.toString(), inMods.toString(),
-                new ObjectMapper().createArrayNode(), true, null, null, null, null,
-                null, null, null, null, null);
+                new ObjectMapper().createArrayNode(), true,
+                null, null, null, null,
+                null, null, null);
 
         StageResult result = runTransform(config, inMods, out);
         assertEquals(Status.SUCCESS, result.status(), result.message());
@@ -67,17 +68,13 @@ class TransformStageIntegrationTest {
         assertFalse(fabric.contains("\"main\""),
                 "ported mod must NOT declare a main entrypoint (layer owns it): " + fabric);
 
-        // default (use_local_layer absent/false): JitPack + default remote layer versions
+        // default (use_local_layer absent/false): JitPack + default remote layer version
         String build = Files.readString(out.resolve("build.gradle"));
         assertTrue(build.contains("https://jitpack.io"), "JitPack maven repo missing");
         assertTrue(build.contains(
-                "modImplementation \"com.github.ftinclarp:MTN-forge-layer:"
+                "modImplementation \"com.github.ftinclarp:MTN-layer-1.7.10:"
                         + TransformStage.DEFAULT_REMOTE_LAYER_VERSION + "\""),
-                "forge layer must be a modImplementation dependency: " + build);
-        assertTrue(build.contains(
-                "modImplementation \"com.github.ftinclarp:MTN-minecraft-layer:"
-                        + TransformStage.DEFAULT_REMOTE_MINECRAFT_LAYER_VERSION + "\""),
-                "minecraft layer must be a modImplementation dependency: " + build);
+                "unified layer must be a modImplementation dependency: " + build);
         assertFalse(build.contains("mavenLocal()"), "JitPack mode must not add mavenLocal(): " + build);
     }
 
@@ -87,8 +84,9 @@ class TransformStageIntegrationTest {
         Path out = tmp.resolve("out-local");
         Config config = new Config(
                 "https://example.com/template.zip", out.toString(), inMods.toString(),
-                new ObjectMapper().createArrayNode(), true, null, null, null, null,
-                true, "1.0.2-SNAPSHOT", null, "1.0.0-SNAPSHOT", null);
+                new ObjectMapper().createArrayNode(), true,
+                null, null, null, null,
+                true, "1.0.0-SNAPSHOT", null);
 
         StageResult result = runTransform(config, inMods, out);
         assertEquals(Status.SUCCESS, result.status(), result.message());
@@ -96,7 +94,7 @@ class TransformStageIntegrationTest {
         String build = Files.readString(out.resolve("build.gradle"));
         assertTrue(build.contains("mavenLocal()"),
                 "local mode must emit mavenLocal(): " + build);
-        assertTrue(build.contains("modImplementation \"com.github.ftinclarp:MTN-forge-layer:1.0.2-SNAPSHOT\""),
+        assertTrue(build.contains("modImplementation \"com.github.ftinclarp:MTN-layer-1.7.10:1.0.0-SNAPSHOT\""),
                 "layer must use the configured local version: " + build);
         assertFalse(build.contains("jitpack"), "local mode must not emit JitPack: " + build);
     }
@@ -173,8 +171,9 @@ class TransformStageIntegrationTest {
         Path out = tmp.resolve("out");
         Config config = new Config(
                 "https://example.com/template.zip", out.toString(), modRoot.toString(),
-                new ObjectMapper().createArrayNode(), true, null, null, null, null,
-                null, null, null, null, null);
+                new ObjectMapper().createArrayNode(), true,
+                null, null, null, null,
+                null, null, null);
 
         // two Java source roots: main + api
         Files.createDirectories(modRoot.resolve("src/main/java/com/example"));
@@ -237,8 +236,9 @@ class TransformStageIntegrationTest {
 
         Config config = new Config(
                 "https://example.com/template.zip", out.toString(), modRoot.toString(),
-                new ObjectMapper().createArrayNode(), true, null, null, null, null,
-                null, null, null, null, null);
+                new ObjectMapper().createArrayNode(), true,
+                null, null, null, null,
+                null, null, null);
         PipelineContext ctx = new PipelineContext(config, PathResolver.resolve(config), new Logger(), false);
         StageResult result = new TransformStage().run(ctx);
         assertEquals(Status.SUCCESS, result.status(), result.message());

@@ -3,7 +3,7 @@ package dev.modtransmuder.stage.transform;
 import java.util.regex.Pattern;
 
 /**
- * Rewrites Forge 1.7.10 namespaces to the MTN compatibility layers
+ * Rewrites Forge 1.7.10 namespaces to the MTN compatibility layer
  * (stage 4c).
  *
  * <p>Rules (in order):
@@ -12,12 +12,12 @@ import java.util.regex.Pattern;
  *       fully-qualified references in code) becomes
  *       {@code mtn.forge_layer.cpw.mods.fml.};</li>
  *   <li>every occurrence of {@code net.minecraft.} becomes
- *       {@code mtn.minecraft_layer.net.minecraft.} — the Minecraft API layer
- *       (MTN-minecraft-layer) provides the stand-in stubs; except
+ *       {@code mtn.minecraft_layer.net.minecraft.} — the unified layer
+ *       (MTN-layer-1.7.10) provides the stand-in stubs; except
  *       {@code net.minecraft.network.FriendlyByteBuf}, which is the Mojmap
  *       name of a real class and is rewritten to the Yarn name used by the
  *       output project ({@code net.minecraft.network.PacketByteBuf}) so
- *       ported code can override the forge-layer network interfaces
+ *       ported code can override the layer's network interfaces
  *       ({@code mtn.forge_layer.cpw.mods.fml.common.network.simpleimpl.IMessage}).</li>
  * </ol>
  */

@@ -9,6 +9,18 @@ an output directory, validating by a Gradle build.
 
 ---
 
+## Changelog v3 → v4 (layer consolidation)
+
+- **Unified layer**: `MTN-forge-layer` and `MTN-minecraft-layer` merged into
+  `MTN-layer-1.7.10` (single artifact). The transform stage now emits a
+  single `modImplementation "com.github.ftinclarp:MTN-layer-1.7.10:<version>"`
+  dependency instead of two separate ones.
+- **Config schema**: removed `local_minecraft_layer_version` and
+  `remote_minecraft_layer_version` fields; `local_layer_version` and
+  `remote_layer_version` now apply to the unified layer.
+- **Dependency coordinate**: `com.github.ftinclarp:MTN-layer-1.7.10` (was
+  two artifacts: `MTN-forge-layer` and `MTN-minecraft-layer`).
+
 ## 1. Gradle Setup
 
 - **DSL: Kotlin DSL** — type-safe and IDE-autocompleteable, and the modern
@@ -468,7 +480,9 @@ When porting a mod that uses Mixin and/or LWJGL:
          that originally contained LWJGL calls
 
   3. layer wiring
-       - ported mod depends on MTN-forge-layer + MTN-minecraft-layer
+       - ported mod depends on the unified MTN compatibility layer
+         (`MTN-layer-1.7.10`) which bundles both the FML shim and
+         Minecraft API stand-ins
        - fabric.mod.json declares this dependency
 
   4. MTN-mixin-transformer (if the mod uses Mixin)
