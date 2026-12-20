@@ -27,7 +27,7 @@ def want(entry):
 def main():
     repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     mtn_root = os.path.dirname(repo)
-    layer = os.path.join(mtn_root, "MTN-layer-1.7.10", "payload")
+    layer = os.path.join(mtn_root, "MTN-layer-1.7.10", "vendored")
     transformer = os.path.join(mtn_root, "MTN-transformer-1.7.10", "build/libs/mtn-transformer-1.7.10.jar")
     outdir = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(repo, "tools/jacoco/classfiles"))
     if os.path.isdir(outdir):

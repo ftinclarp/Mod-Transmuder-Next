@@ -70,15 +70,19 @@ Everything else is read-only external data, not a runtime jar of the architectur
 
 ### Layer payload inputs (vendored, staged to build/)
 
-`prepareLayerInputs` stages `payload/forge-phantom-1.7.10.jar`,
-`payload/launchwrapper-1.12-phantom.jar` and `payload/Start.class` into the layer repo's
+`prepareLayerInputs` stages `vendored/forge-phantom-1.7.10.jar`,
+`vendored/launchwrapper-1.12-phantom.jar` and `vendored/Start.class` into the layer repo's
 gitignored `build/intermediates/layer/`, and `assembleLayer` merges only those staged copies.
 The two phantom jars are **irreplaceable vendored inputs**: the original Forge 1.7.10
 universal jar + launchwrapper jar and the sandbox relocation tools (ForgeRemap,
 phantom-launch, relocate) were removed with the research sandboxes (MTN-MIGRATE-001) and do
-not exist in the read-only stand, so they cannot be regenerated. The old `payload/classes/`
+not exist in the read-only stand (the ~/mtn-archive copy has the original
+`forge-1.7.10-10.13.4.1614-universal.jar` + decompiled `forge_src` but no relocation tools and
+no launchwrapper source), so they cannot be regenerated and stay in `vendored/` as documented
+build inputs. The old `payload/classes/`
 (1806 files) was fully redundant with `forge-phantom` and was deleted (`MTN-LAYER-PACK-001`);
-only its `Start.class` survives.
+only its `Start.class` survives, in `vendored/`. `payload/` itself holds only the runtime
+`mods/` dir.
 
 ## Standard headless run (all modes)
 

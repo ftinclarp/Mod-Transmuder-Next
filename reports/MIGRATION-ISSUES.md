@@ -97,15 +97,18 @@ own (textures/lang/font/texts + assets/{fml,forge}).
   back-compat and are not needed on the default path.
 - **payload/classes deleted** — verified byte-identical redundancy: of the 1806 committed files
   only `Start.class` was not already inside `forge-phantom-1.7.10.jar`; `Start.class` now lives at
-  `payload/Start.class`. Net repo savings ~11 MB.
+  `vendored/Start.class`. Net repo savings ~11 MB.
 - **transformer `lib/launchwrapper-1.12-phantom.jar` deleted** — it was an md5-identical duplicate
-  of the layer's canonical `payload/launchwrapper-1.12-phantom.jar`; the transformer now compiles
+  of the layer's canonical `vendored/launchwrapper-1.12-phantom.jar`; the transformer now compiles
   `PhantomLaunchLoader` against the layer's copy (runtime copy is inside the layer jar).
-- **Vendored inputs (irreplaceable)** — DOC. `payload/forge-phantom-1.7.10.jar` and
-  `payload/launchwrapper-1.12-phantom.jar` cannot be regenerated: the original Forge 1.7.10
+- **Vendored inputs (irreplaceable), MTN-LAYER-PACK-002** — DOC. `vendored/forge-phantom-1.7.10.jar`,
+  `vendored/launchwrapper-1.12-phantom.jar` and `vendored/Start.class` cannot be regenerated: the original Forge 1.7.10
   universal jar + launchwrapper jar and the sandbox relocation tools (ForgeRemap, phantom-launch,
-  relocate) were removed with the research sandboxes (MTN-MIGRATE-001) and are absent from the
-  read-only stand. They remain committed payload and are staged into gitignored
+  relocate) were removed with the research sandboxes (MTN-MIGRATE-001). The `~/mtn-archive`
+  read-only copy keeps the original `forge-1.7.10-10.13.4.1614-universal.jar` + decompiled
+  `forge_src`, but has no relocation tools and no launchwrapper source, so the relocated jars are
+  still not rebuildable. They stay committed as `vendored/` build inputs (moved out of `payload/`,
+  which now holds only the runtime `mods/` dir) and are staged into gitignored
   `build/intermediates/layer/` by `prepareLayerInputs`; `assembleLayer` never reads loose payload
   files directly. They are build inputs only — not runtime loose jars (the runtime loads only the
   merged layer jar).
