@@ -4,7 +4,7 @@
 //
 // Sibling layout (all under the same parent directory as this repo):
 //   ../MTN-layer-1.7.10         -> build/libs/mtn-layer-1.7.10.jar   (+ payload/)
-//   ../MTN-transformer-1.7.10   -> build/libs/mtn-transformer-1.7.10.jar, lib/asm-all-5.0.3.jar
+//   ../MTN-transformer-1.7.10   -> build/libs/mtn-transformer-1.7.10.jar (bundles ASM 5.0.3)
 //   ../MTN-fake-api-1.7.10      -> build/libs/mtn-fake-api-1.7.10.jar
 //   ../MTN-1.7.10-mcp           -> mcp libs / natives / assets / conf (read-only stand)
 //
@@ -47,9 +47,7 @@ def mcpRoot     = new File(mtnRoot, 'MTN-1.7.10-mcp')
 def layerJar    = new File(layerRepo, 'build/libs/mtn-layer-1.7.10.jar')
 def transJar    = new File(transRepo, 'build/libs/mtn-transformer-1.7.10.jar')
 def fakeJar     = new File(fakeRepo,  'build/libs/mtn-fake-api-1.7.10.jar')
-def mtnAsm      = new File(transRepo, 'lib/asm-all-5.0.3.jar')
 
-def layerClasses = new File(layerRepo, 'payload/classes')
 def layerMods    = new File(layerRepo, 'payload/mods')
 
 def mcpJars     = new File(mcpRoot, 'mcp/jars')
@@ -74,12 +72,8 @@ tasks.register('checkPhantomPayload') {
         if (!layerJar.isFile()) missing << "MTN-layer-1.7.10:   ./gradlew assembleLayer   -> ${layerJar}"
         if (!transJar.isFile()) missing << "MTN-transformer-1.7.10: ./gradlew jar        -> ${transJar}"
         if (!fakeJar.isFile())  missing << "MTN-fake-api-1.7.10: ./gradlew jar           -> ${fakeJar}"
-        if (!mtnAsm.isFile())   missing << "MTN-transformer-1.7.10: lib/asm-all-5.0.3.jar -> ${mtnAsm}"
         if (!missing.isEmpty()) {
             throw new GradleException("Missing sibling 1.7.10 artifacts (build them first):\n  " + missing.join("\n  "))
-        }
-        if (!layerClasses.isDirectory()) {
-            logger.warn("WARN: {} missing (legacy -Dphantom.classes fallback only; layer jar is the payload)", layerClasses)
         }
     }
 }
@@ -92,7 +86,6 @@ tasks.named("runClient", JavaExec) {
     def pjvm = new ArrayList<String>()
     // FORGE-005: JDK21-safe @ObjectHolder write uses sun.misc.Unsafe.theUnsafe.
     pjvm.add("--add-opens=jdk.unsupported/sun.misc=ALL-UNNAMED")
-    pjvm.add("-Dphantom.classes=" + layerClasses.absolutePath)
     pjvm.add("-Dphantom.libs=" + mcpLibs())
     pjvm.add("-Dphantom.jar17=" + new File(mcpJars, 'versions/1.7.10/1.7.10.jar').absolutePath)
     pjvm.add("-Dphantom.natives=" + new File(mcpJars, 'versions/1.7.10/1.7.10-natives').absolutePath)
@@ -102,12 +95,14 @@ tasks.named("runClient", JavaExec) {
         ? "-Dphantom.gamedir=" + phantomGamedirOverride
         : "-Dphantom.gamedir=/tmp/phantom-fabric-run")
     // Single-jar payload: -Dphantom.layerJar = the merged 1.7.10 payload. phantom extraJars =
-    // ASM 5.0.3 + transformer (loader + its bundled mtn.core copy) + fake-api.
+    // transformer (loader + its bundled mtn.core copy + BUNDLED ASM 5.0.3) + fake-api.
+    // MTN-LAYER-PACK-001: ASM 5.0.3 lives INSIDE the transformer jar — no loose asm jar on the
+    // phantom URL set; forge/launchwrapper come from the layer jar only.
     // CLASSLOADER BOUNDARY: this host jar is NOT on the phantom URL set — the phantom world must
     // never see the fabric-dependent host classes (FML discovery chokes on net.fabricmc.*).
     pjvm.add("-Dphantom.layerJar=" + layerJar.absolutePath)
     String legacyExtra = phantomExtraJars
-    String mtnExtra = [mtnAsm.absolutePath, transJar.absolutePath, fakeJar.absolutePath].join(File.pathSeparator)
+    String mtnExtra = [transJar.absolutePath, fakeJar.absolutePath].join(File.pathSeparator)
     pjvm.add("-Dphantom.extraJars=" + (legacyExtra == null || legacyExtra.isEmpty() ? mtnExtra : legacyExtra + File.pathSeparator + mtnExtra))
     if (phantomModsDir != null && !phantomModsDir.isEmpty())      pjvm.add("-Dphantom.modsDir=" + phantomModsDir)
     else                                                          pjvm.add("-Dphantom.modsDir=" + layerMods.absolutePath)

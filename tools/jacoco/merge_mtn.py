@@ -8,7 +8,8 @@ mtn.forge_layer.* class from, in order (first match wins over the URL list, URLC
      launchwrapper + vanilla classes, first-wins-merged)
   2. ../MTN-layer-1.7.10/payload/mods/*.jar relocated copies (relocation moves them out of
      mtn.* -> skipped here)
-  3. ../MTN-layer-1.7.10/payload/classes  (loose vanilla phantom classes, only if not above)
+  3. (removed — MTN-LAYER-PACK-001: payload/classes was fully redundant with the forge-phantom jar
+     except Start.class; the two vendored jars above cover vanilla + forge/FML + launchwrapper)
   * object override: mtn/forge_layer/cpw/mods/fml/common/registry/ObjectHolderRef served VERBATIM
     from ../MTN-transformer-1.7.10/build/libs/mtn-transformer-1.7.10.jar!__phantom_override/...
     (FORGE-005, JDK21-safe shim)
@@ -36,7 +37,6 @@ def main():
     sources = [
         ("jar", os.path.join(layer, "forge-phantom-1.7.10.jar")),
         ("jar", os.path.join(layer, "launchwrapper-1.12-phantom.jar")),
-        ("dir", os.path.join(layer, "classes")),
     ]
     override_jar = transformer
     override_entry = "__phantom_override/mtn/forge_layer/cpw/mods/fml/common/registry/ObjectHolderRef.class"

@@ -79,3 +79,33 @@ The migration build pinned `org.gradle.java.home=/usr/lib/jvm/java-21-openjdk`
 on any machine; the requirement is just a JDK 21 (`export JAVA_HOME=...`),
 documented in RUNNING_SETUP.md. Kept `org.gradle.jvmargs=-Xmx2G` and
 `org.gradle.parallel=true`.
+
+## 10. MTN-LAYER-PACK-001 — self-contained layer, no loose payload jars (DOC + FIXED)
+
+The layer jar is the one stable 9 MB payload: 2690 classes, all of them the relocated
+1.7.10 payload (mtn/minecraft_layer/net/minecraft/** relocated vanilla incl. the 15 relocated
+launchwrapper classes; mtn/forge_layer/** relocated Forge/FML; plus Start.class), with zero
+1.21.1 assets (no `assets/minecraft/shaders/**`) — the assets kept are the 1.7.10 payload's
+own (textures/lang/font/texts + assets/{fml,forge}).
+
+- **ASM 5.0.3 lives inside the transformer jar** — FIXED. The FML transform runtime
+  (ModDiscoverer/ASMModParser) resolves `org.objectweb.asm.*` from `mtn-transformer-1.7.10.jar`
+  on the phantom URL set; no loose asm jar is passed via `-Dphantom.extraJars` any more. The
+  transformer's committed `lib/asm-all-5.0.3.jar` stays only as the compileOnly build input.
+- **URL set is exactly layer + transformer + fake-api (+ stand libs + jar17 + mods)** — the host
+  jar stays OFF the set; legacy `-Dphantom.forgeJar`/`extraJars` overrides are retained only for
+  back-compat and are not needed on the default path.
+- **payload/classes deleted** — verified byte-identical redundancy: of the 1806 committed files
+  only `Start.class` was not already inside `forge-phantom-1.7.10.jar`; `Start.class` now lives at
+  `payload/Start.class`. Net repo savings ~11 MB.
+- **transformer `lib/launchwrapper-1.12-phantom.jar` deleted** — it was an md5-identical duplicate
+  of the layer's canonical `payload/launchwrapper-1.12-phantom.jar`; the transformer now compiles
+  `PhantomLaunchLoader` against the layer's copy (runtime copy is inside the layer jar).
+- **Vendored inputs (irreplaceable)** — DOC. `payload/forge-phantom-1.7.10.jar` and
+  `payload/launchwrapper-1.12-phantom.jar` cannot be regenerated: the original Forge 1.7.10
+  universal jar + launchwrapper jar and the sandbox relocation tools (ForgeRemap, phantom-launch,
+  relocate) were removed with the research sandboxes (MTN-MIGRATE-001) and are absent from the
+  read-only stand. They remain committed payload and are staged into gitignored
+  `build/intermediates/layer/` by `prepareLayerInputs`; `assembleLayer` never reads loose payload
+  files directly. They are build inputs only — not runtime loose jars (the runtime loads only the
+  merged layer jar).

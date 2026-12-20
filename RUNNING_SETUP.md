@@ -14,7 +14,7 @@ server-side inside the same JVM and drives the 1.21.1 proxy registry bridge.
   | sibling repo | build command | artifact consumed by `runClient` |
   |---|---|---|
   | `../MTN-layer-1.7.10` | `./gradlew assembleLayer` | `build/libs/mtn-layer-1.7.10.jar` (the 1.7.10 payload) |
-  | `../MTN-transformer-1.7.10` | `./gradlew jar` | `build/libs/mtn-transformer-1.7.10.jar` + `lib/asm-all-5.0.3.jar` |
+  | `../MTN-transformer-1.7.10` | `./gradlew jar` | `build/libs/mtn-transformer-1.7.10.jar` (bundles ASM 5.0.3) |
   | `../MTN-fake-api-1.7.10` | `./gradlew jar` | `build/libs/mtn-fake-api-1.7.10.jar` |
 
   `../MTN-1.7.10-mcp` is the read-only MCP stand supplying libraries, the 1.7.10
@@ -37,20 +37,48 @@ classes; there is no separate `core` module). Build everything and run:
 | jar | repo | role | path |
 |---|---|---|---|
 | **Mod-Transmuder-Next** | this repo | version-agnostic core `mtn.core.{RuntimeConfig,UrlAssembler,Transform,TransformRegistry,ClassDumpSink}` + Fabric 1.21.1 host (`PhantomBridge`, `PhantomBridgeClient`, `PhantomSelftest`) | `build/libs/mod-transmuder-next.jar` (production `remapJar`; dev jar `build/devlibs/mod-transmuder-next-dev.jar`) |
-| **MTN-layer-1.7.10** | `../MTN-layer-1.7.10` | heavy payload: relocated MC 1.7.10 + Forge/FML + launchwrapper, first-wins-merged | `build/libs/mtn-layer-1.7.10.jar` (~9 MB) |
-| **MTN-transformer-1.7.10** | `../MTN-transformer-1.7.10` | versioned bytecode transforms + phantom loader (`Transformers`,`Relocator`,`PhantomLaunchLoader`, ObjectHolderRef override); compiled to **Java 8 bytecode** (FML/ASM 5.0.3 must be able to read it) | `build/libs/mtn-transformer-1.7.10.jar` (26 KB) |
+| **MTN-layer-1.7.10** | `../MTN-layer-1.7.10` | heavy payload: relocated MC 1.7.10 + Forge/FML + launchwrapper, first-wins-merged from vendored payload inputs staged to `build/intermediates` by `prepareLayerInputs` | `build/libs/mtn-layer-1.7.10.jar` (~9 MB) |
+| **MTN-transformer-1.7.10** | `../MTN-transformer-1.7.10` | versioned bytecode transforms + phantom loader (`Transformers`,`Relocator`,`PhantomLaunchLoader`, ObjectHolderRef override) + **bundled ASM 5.0.3**; compiled to **Java 8 bytecode** (FML/ASM 5.0.3 must be able to read it) | `build/libs/mtn-transformer-1.7.10.jar` (~330 KB) |
 | **MTN-fake-api-1.7.10** | `../MTN-fake-api-1.7.10` | compatibility-shim placeholder (`mtn.fakeapi.Shims`) — early | `build/libs/mtn-fake-api-1.7.10.jar` (1 KB) |
 
-`runClient` auto-wires all four: `-Dphantom.layerJar` = the layer jar (single-jar
-payload replacing the separate forge jar + launchwrapper + classes dir; byte-equivalent
-because the merge is first-wins in the same runtime URL order), and
-`-Dphantom.extraJars` = ASM 5.0.3 + transformer + fake-api. **The host jar is
-deliberately NOT on the phantom URL set** — the phantom world must never see
-fabric-dependent host classes (FML discovery chokes on `net.fabricmc.*`).
+`runClient` auto-wires the phantom URL set (first-wins): `-Dphantom.layerJar` = the
+layer jar (single-jar payload holding relocated vanilla + Forge/FML + launchwrapper),
+then `-Dphantom.extraJars` = **transformer + fake-api** (`MTN-LAYER-PACK-001`: ASM 5.0.3
+is BUNDLED INSIDE the transformer jar, so there is no loose asm/forge/launchwrapper jar
+on the URL set), then the 1.7.10 stand `libs` + `jar17`, then the staged mods jars.
+**The host jar is deliberately NOT on the phantom URL set** — the phantom world must
+never see fabric-dependent host classes (FML discovery chokes on `net.fabricmc.*`).
 Legacy `-Dphantom.forgeJar` / `-Dphantom.extraJars` on the CLI are still honoured
-(appended/override) for back-compat. The host keeps the 1.7.10-specific FML/Forge
-bootstrap + proxy registration (`PhantomBridge`) — that host placement is a
-documented remaining gap; the phantom structure is untouched ("structure is law").
+(appended/override) for back-compat; the default 4-jar-only path needs none of them.
+The host keeps the 1.7.10-specific FML/Forge bootstrap + proxy registration
+(`PhantomBridge`) — that host placement is a documented remaining gap; the phantom
+structure is untouched ("structure is law").
+
+### External 1.7.10 data (not the four jars)
+
+Everything else is read-only external data, not a runtime jar of the architecture:
+
+| property | source |
+|---|---|
+| `-Dphantom.libs` | stand `../MTN-1.7.10-mcp/mcp/jars/libraries/**` (1.7.10 dependency libs: netty, guava, authlib, lwjgl, icu, …) |
+| `-Dphantom.jar17` | stand `../MTN-1.7.10-mcp/mcp/jars/versions/1.7.10/1.7.10.jar` (vanilla 1.7.10) |
+| `-Dphantom.natives` | stand `../MTN-1.7.10-mcp/mcp/jars/versions/1.7.10/1.7.10-natives` |
+| `-Dphantom.assets` | stand `../MTN-1.7.10-mcp/mcp/jars/assets` |
+| `-Dphantom.mcpCsvDir` | stand `../MTN-1.7.10-mcp/mcp/conf` (SRG→MCP csv for relocation) |
+| `-Dphantom.modsDir` | default `../MTN-layer-1.7.10/payload/mods/` (runtime mod jars, staged + relocated by the host, NOT merged into the layer jar) |
+| JDK 8 | `../MTN-1.7.10-mcp/tools/jdk8/` (for the standalone 1.7.10 dev tools; the host itself runs on JDK 21) |
+
+### Layer payload inputs (vendored, staged to build/)
+
+`prepareLayerInputs` stages `payload/forge-phantom-1.7.10.jar`,
+`payload/launchwrapper-1.12-phantom.jar` and `payload/Start.class` into the layer repo's
+gitignored `build/intermediates/layer/`, and `assembleLayer` merges only those staged copies.
+The two phantom jars are **irreplaceable vendored inputs**: the original Forge 1.7.10
+universal jar + launchwrapper jar and the sandbox relocation tools (ForgeRemap,
+phantom-launch, relocate) were removed with the research sandboxes (MTN-MIGRATE-001) and do
+not exist in the read-only stand, so they cannot be regenerated. The old `payload/classes/`
+(1806 files) was fully redundant with `forge-phantom` and was deleted (`MTN-LAYER-PACK-001`);
+only its `Start.class` survives.
 
 ## Standard headless run (all modes)
 
