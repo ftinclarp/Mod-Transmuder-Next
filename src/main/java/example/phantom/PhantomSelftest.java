@@ -1,0 +1,248 @@
+package example.phantom;
+
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.MapColor;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.TitleScreen;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemGroup;
+import net.minecraft.item.ItemGroups;
+import net.minecraft.item.ItemStack;
+import net.minecraft.registry.Registries;
+import net.minecraft.registry.RegistryKey;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.Hand;
+import net.minecraft.util.Identifier;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.Heightmap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+
+/**
+ * TESTS-REAL-001 PART B — functional tests of the 1.21.1 proxy-registry bridge. Gated by
+ * {@code -Dphantom.selftest=true} and runs inside the real runClient (title screen -> integrated
+ * server "New World" -> assertions) because the creative tabs, worlds and registries the bridge
+ * feeds are genuine 1.21.1 client/server objects.
+ *
+ * <p>Each {@link #check} records PASS/FAIL with an explicit "would fail if" reason and NO swallowed
+ * exceptions: if an assertion body throws, the exception is printed and the check FAILs. After all
+ * checks the process exits 0 (all PASS, scheduleStop) or 1 (any FAIL) — a nonzero exit makes
+ * {@code ./gradlew runClient} fail, so a broken bridge is a red build.
+ *
+ * <p>The NBT bridge (1.7.10 NBTTag <-> 1.21.1 NbtElement) is deliberately NOT tested: the bridge
+ * does not implement/forward NBT, so there is nothing to assert (documented, see reports/TESTS.md).
+ */
+public final class PhantomSelftest implements ClientModInitializer {
+    private static final Logger LOG = LoggerFactory.getLogger("phantom-selftest");
+    private static final int EXIT_FAIL = 1;
+
+    @Override
+    public void onInitializeClient() {
+        if (!Boolean.parseBoolean(System.getProperty("phantom.selftest", "false"))) return;
+        register();
+    }
+
+    private static void register() {
+        final long startMs = System.currentTimeMillis();
+        final int[] phase = { 0 };
+        final int[] tickInPhase = { 0 };
+        LOG.info("phantom.selftest: armed (-Dphantom.selftest=true); waiting for TitleScreen");
+
+        ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            if (phase[0] >= 3) return;
+            long elapsed = System.currentTimeMillis() - startMs;
+            if (elapsed > 180_000L) {
+                LOG.error("phantom.selftest: TIMEOUT after " + elapsed + "ms in phase " + phase[0] + " -> FAIL (exit " + EXIT_FAIL + ")");
+                System.exit(EXIT_FAIL);
+                return;
+            }
+            tickInPhase[0]++;
+            switch (phase[0]) {
+                case 0: {
+                    if (mc.currentScreen instanceof TitleScreen && mc.getOverlay() == null) {
+                        LOG.info("phantom.selftest: title screen ready -> start(\"New World\")");
+                        phase[0] = 1;
+                        tickInPhase[0] = 0;
+                        mc.createIntegratedServerLoader().start("New World", () ->
+                                LOG.error("phantom.selftest: integrated server failed to load 'New World'"));
+                    }
+                    break;
+                }
+                case 1: {
+                    if (mc.player != null && mc.world != null && mc.interactionManager != null
+                            && mc.getServer() != null && mc.getServer().getOverworld() != null) {
+                        LOG.info("phantom.selftest: world ready at tick " + tickInPhase[0] + " -> running assertions");
+                        phase[0] = 2;
+                        tickInPhase[0] = 0;
+                    } else if (tickInPhase[0] == 200 || tickInPhase[0] == 600) {
+                        LOG.info("phantom.selftest: still waiting for world (tick " + tickInPhase[0] + ")");
+                    }
+                    break;
+                }
+                case 2: {
+                    if (tickInPhase[0] == 20) {
+                        runAll(mc);
+                    }
+                    break;
+                }
+                default: break;
+            }
+        });
+    }
+
+    // ---- assertion helpers -------------------------------------------------
+
+    private static final List<String> failures = new ArrayList<>();
+    private static int checks = 0;
+
+    private static void check(String name, String wouldFailIf, boolean ok, String detail) {
+        checks++;
+        String status = ok ? "PASS" : "FAIL";
+        LOG.info("phantom.selftest: [" + status + "] " + name + " — would fail if " + wouldFailIf + " — " + detail);
+        if (!ok) failures.add(name + " : " + detail);
+    }
+
+    /** Run a boolean assertion; if the body throws, print the exception and FAIL (no swallowing). */
+    private static void checkE(String name, String wouldFailIf, java.util.function.BooleanSupplier body) {
+        try {
+            check(name, wouldFailIf, body.getAsBoolean(), "computed ok");
+        } catch (Throwable t) {
+            checks++;
+            LOG.info("phantom.selftest: [FAIL] " + name + " — would fail if " + wouldFailIf + " — threw "
+                    + t.getClass().getSimpleName() + ": " + t.getMessage());
+            LOG.info("phantom.selftest: exception stack for " + name, t);
+            failures.add(name + " : threw " + t);
+        }
+    }
+
+    // ---- the checks --------------------------------------------------------
+
+    private static void runAll(MinecraftClient mc) {
+        LOG.info("phantom.selftest: ===== assert (a) registry round-trip + block properties =====");
+        Identifier myblock = Identifier.of("mtn_example", "myblock");
+        Identifier mychest = Identifier.of("mtn_example", "mychest_block");
+        Identifier myitem = Identifier.of("mtn_example", "myitem");
+
+        // (a) registry membership + id round-trip
+        checkE("registry.block.myblock", "the bridge did not register the myblock proxy block",
+                () -> Registries.BLOCK.containsId(myblock));
+        checkE("registry.block.mychest_block", "the bridge did not register the mychest_block proxy block",
+                () -> Registries.BLOCK.containsId(mychest));
+        checkE("registry.item.myitem", "the bridge did not register the myitem proxy item",
+                () -> Registries.ITEM.containsId(myitem));
+        checkE("registry.block.myblock.roundtrip", "the getId()/get(pid) pair does not round-trip (wrong registry entry)",
+                () -> myblock.equals(Registries.BLOCK.getId(Registries.BLOCK.get(myblock))));
+        checkE("registry.item.myitem.roundtrip", "the getId()/get(pid) pair does not round-trip (wrong registry entry)",
+                () -> myitem.equals(Registries.ITEM.getId(Registries.ITEM.get(myitem))));
+
+        // (a) block properties — hardness/resistance/mapColor crossing the 1.7.10 -> 1.21.1 bridge
+        Block bMy = Registries.BLOCK.get(myblock);
+        Block bChest = Registries.BLOCK.get(mychest);
+        checkE("block.myblock.hardness", "the hardness value from the 1.7.10 phantom mod was mapped/bridged wrong (expect 1.5)",
+                () -> Math.abs(bMy.getHardness() - 1.5f) < 1e-4f);
+        checkE("block.myblock.resistance", "the explosion-resistance value was mapped/bridged wrong (expect 6.0)",
+                () -> Math.abs(bMy.getBlastResistance() - 6.0f) < 1e-3f);
+        checkE("block.myblock.mapColor", "the 1.7.10 material (rock) was mapped to the wrong 1.21.1 MapColor (expect STONE_GRAY)",
+                () -> bMy.getDefaultMapColor() == MapColor.STONE_GRAY);
+        checkE("block.mychest_block.hardness", "the hardness value from the 1.7.10 phantom mod was mapped/bridged wrong (expect 2.5)",
+                () -> Math.abs(bChest.getHardness() - 2.5f) < 1e-4f);
+        checkE("block.mychest_block.resistance", "the explosion-resistance value was mapped/bridged wrong (expect 1.5)",
+                () -> Math.abs(bChest.getBlastResistance() - 1.5f) < 1e-3f);
+        checkE("block.mychest_block.mapColor", "the 1.7.10 material (wood) was mapped to the wrong 1.21.1 MapColor (expect OAK_TAN)",
+                () -> bChest.getDefaultMapColor() == MapColor.OAK_TAN);
+
+        // (b) creative tab materialisation (vanilla ItemGroups, no GUI opened)
+        LOG.info("phantom.selftest: ===== assert (b) creative tabs =====");
+        boolean updated = ItemGroups.updateDisplayContext(mc.player.networkHandler.getEnabledFeatures(),
+                true, mc.world.getRegistryManager());
+        check("tabs.updateDisplayContext", "ItemGroups.updateDisplayContext refused to run (no registry manager / world)",
+                updated, "updateDisplayContext()=" + updated);
+
+        RegistryKey<ItemGroup> kBuilding = ItemGroups.BUILDING_BLOCKS;
+        RegistryKey<ItemGroup> kIngredients = ItemGroups.INGREDIENTS;
+        ItemGroup building = Registries.ITEM_GROUP.get(kBuilding);
+        ItemGroup ingredients = Registries.ITEM_GROUP.get(kIngredients);
+        ItemGroup search = ItemGroups.getSearchGroup();
+        checkE("tabs.building.geometry", "the 1.21.1 Building Blocks tab is no longer at column 0 / row TOP (vanilla layout regression)",
+                () -> building.getColumn() == 0 && building.getRow() == ItemGroup.Row.TOP);
+        checkE("tabs.ingredients.geometry", "the 1.21.1 Ingredients tab is no longer at column 3 / row BOTTOM (vanilla layout regression)",
+                () -> ingredients.getColumn() == 3 && ingredients.getRow() == ItemGroup.Row.BOTTOM);
+        checkE("tabs.search.geometry", "the 1.21.1 Search tab is no longer at column 6 / row TOP (vanilla layout regression)",
+                () -> search.getColumn() == 6 && search.getRow() == ItemGroup.Row.TOP);
+
+        checkE("tabs.building.contains_myblock",
+                "the bridge's Building Blocks ItemGroupEvents listener is broken or not registered (PhantomBridge registerFabricProxies)",
+                () -> containsId(building, myblock));
+        checkE("tabs.building.contains_mychest_block",
+                "the bridge's Building Blocks ItemGroupEvents listener is broken or not registered",
+                () -> containsId(building, mychest));
+        checkE("tabs.ingredients.contains_myitem",
+                "the bridge's Ingredients ItemGroupEvents listener is broken or not registered",
+                () -> containsId(ingredients, myitem));
+        checkE("tabs.search.contains_all",
+                "registered items do not surface in the Search tab (registry-level problem)",
+                () -> containsId(search, myblock) && containsId(search, mychest) && containsId(search, myitem));
+
+        // (c) world placement readback == expected id — authoritative SERVER world (no chat/network race)
+        LOG.info("phantom.selftest: ===== assert (c) world placement readback =====");
+        ServerWorld serverWorld = mc.getServer().getOverworld();
+        float yawRad = (float) Math.toRadians(mc.player.getYaw());
+        int dsx = Math.round(-(float) Math.sin(yawRad));
+        int dsz = Math.round((float) Math.cos(yawRad));
+        if (dsx == 0 && dsz == 0) dsz = 1;
+        BlockPos base = mc.player.getBlockPos();
+        int[] fwd = { 3, 5, 7 };
+        String[] ids = { "mtn_example:myblock", "mtn_example:mychest_block", "mtn_example:mychest_block" };
+        for (int i = 0; i < 3; i++) {
+            BlockPos p = base.add(dsx * fwd[i], 0, dsz * fwd[i]);
+            int topY = serverWorld.getTopY(Heightmap.Type.MOTION_BLOCKING, p.getX(), p.getZ());
+            BlockPos at = new BlockPos(p.getX(), topY, p.getZ());
+            final Identifier want = Identifier.of(ids[i]);
+            final BlockPos target = at;
+            checkE("world.placement[" + i + "]." + ids[i],
+                    "the registered block could not be placed in the real world, or the placed block reads back a different id",
+                    () -> {
+                        Block blk = Registries.BLOCK.get(want);
+                        serverWorld.setBlockState(target, blk.getDefaultState());
+                        Identifier got = Registries.BLOCK.getId(serverWorld.getBlockState(target).getBlock());
+                        return want.equals(got);
+                    });
+        }
+
+        // (d) main hand
+        LOG.info("phantom.selftest: ===== assert (d) main hand =====");
+        Item item = Registries.ITEM.get(myitem);
+        mc.player.setStackInHand(Hand.MAIN_HAND, new ItemStack(item));
+        ItemStack hand = mc.player.getMainHandStack();
+        check("hand.myitem.id", "the item in the main hand is not the bridged mtn_example:myitem",
+                !hand.isEmpty() && myitem.equals(Registries.ITEM.getId(hand.getItem()))
+                        && hand.getItem() == item,
+                "hand=" + Registries.ITEM.getId(hand.getItem()) + " x" + hand.getCount() + " empty=" + hand.isEmpty());
+
+        // report + exit code
+        LOG.info("phantom.selftest: ============ RESULT: " + checks + " checks, " + failures.size() + " FAILURES ============");
+        if (!failures.isEmpty()) {
+            for (String f : failures) LOG.error("phantom.selftest: FAILED CHECK -> " + f);
+            LOG.error("phantom.selftest: overall FAIL -> System.exit(" + EXIT_FAIL + ") (runClient build FAILS)");
+            System.exit(EXIT_FAIL);
+        }
+        LOG.info("phantom.selftest: overall PASS -> scheduleStop() (clean, exit 0)");
+        mc.scheduleStop();
+    }
+
+    private static boolean containsId(ItemGroup group, Identifier id) {
+        Collection<ItemStack> stacks = group.getDisplayStacks();
+        if (stacks == null) return false;
+        for (ItemStack s : stacks) {
+            if (id.equals(Registries.ITEM.getId(s.getItem()))) return true;
+        }
+        return false;
+    }
+}

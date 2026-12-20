@@ -1,0 +1,162 @@
+// MTN-MIGRATE-001: Mod-Transmuder-Next — version-agnostic core AND the Fabric 1.21.1 host mod in
+// ONE jar. This repo is the Fabric host side of the phantom bridge; the three versioned 1.7.10
+// artifacts live in their own sibling repositories and are consumed here as prebuilt jars.
+//
+// Sibling layout (all under the same parent directory as this repo):
+//   ../MTN-layer-1.7.10         -> build/libs/mtn-layer-1.7.10.jar   (+ payload/)
+//   ../MTN-transformer-1.7.10   -> build/libs/mtn-transformer-1.7.10.jar, lib/asm-all-5.0.3.jar
+//   ../MTN-fake-api-1.7.10      -> build/libs/mtn-fake-api-1.7.10.jar
+//   ../MTN-1.7.10-mcp           -> mcp libs / natives / assets / conf (read-only stand)
+//
+// Build:  ./gradlew build            (jar + remapJar)
+// Run:    ./gradlew runClient        (headless via scripts/run-headless.sh)
+plugins {
+    id 'java-library'
+    id 'fabric-loom' version '1.7-SNAPSHOT'
+}
+
+repositories {
+    mavenCentral()
+    maven { name = 'Fabric'; url = 'https://maven.fabricmc.net/' }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:1.21.1"
+    mappings "net.fabricmc:yarn:1.21.1+build.3:v2"
+    modImplementation "net.fabricmc:fabric-loader:0.16.9"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:0.102.0+1.21.1"
+    // compileOnly asm (not bundled; the dev runtime + phantom URL set supply it at run time)
+    compileOnly 'org.ow2.asm:asm:9.7.1'
+    compileOnly 'org.ow2.asm:asm-tree:9.7.1'
+    compileOnly 'org.ow2.asm:asm-commons:9.7.1'
+}
+
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(21) }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sibling repos (absolute paths; no Gradle project coupling — each repo builds on its own).
+// ---------------------------------------------------------------------------------------------
+def mtnRoot     = rootDir.parentFile
+def layerRepo   = new File(mtnRoot, 'MTN-layer-1.7.10')
+def transRepo   = new File(mtnRoot, 'MTN-transformer-1.7.10')
+def fakeRepo    = new File(mtnRoot, 'MTN-fake-api-1.7.10')
+def mcpRoot     = new File(mtnRoot, 'MTN-1.7.10-mcp')
+
+def layerJar    = new File(layerRepo, 'build/libs/mtn-layer-1.7.10.jar')
+def transJar    = new File(transRepo, 'build/libs/mtn-transformer-1.7.10.jar')
+def fakeJar     = new File(fakeRepo,  'build/libs/mtn-fake-api-1.7.10.jar')
+def mtnAsm      = new File(transRepo, 'lib/asm-all-5.0.3.jar')
+
+def layerClasses = new File(layerRepo, 'payload/classes')
+def layerMods    = new File(layerRepo, 'payload/mods')
+
+def mcpJars     = new File(mcpRoot, 'mcp/jars')
+def mcpLibs     = { ->
+    fileTree(new File(mcpJars, 'libraries')) { include '**/*.jar' }
+        .collect { it.absolutePath }.join(File.pathSeparator)
+}
+
+def phantomGamedirOverride  = System.getProperty("phantom.gamedir")
+def phantomWorkdirOverride  = System.getProperty("phantom.workdir")
+def phantomModsDir          = System.getProperty("phantom.modsDir")
+def phantomModsEntry        = System.getProperty("phantom.modsEntry")
+def phantomForgeJar         = System.getProperty("phantom.forgeJar")
+def phantomExtraJars        = System.getProperty("phantom.extraJars")
+
+// Fail fast (with an actionable message) when a sibling artifact has not been built yet.
+tasks.register('checkPhantomPayload') {
+    group = 'verification'
+    description = 'Verify the three sibling 1.7.10 jars exist before a runClient.'
+    doLast {
+        def missing = []
+        if (!layerJar.isFile()) missing << "MTN-layer-1.7.10:   ./gradlew assembleLayer   -> ${layerJar}"
+        if (!transJar.isFile()) missing << "MTN-transformer-1.7.10: ./gradlew jar        -> ${transJar}"
+        if (!fakeJar.isFile())  missing << "MTN-fake-api-1.7.10: ./gradlew jar           -> ${fakeJar}"
+        if (!mtnAsm.isFile())   missing << "MTN-transformer-1.7.10: lib/asm-all-5.0.3.jar -> ${mtnAsm}"
+        if (!missing.isEmpty()) {
+            throw new GradleException("Missing sibling 1.7.10 artifacts (build them first):\n  " + missing.join("\n  "))
+        }
+        if (!layerClasses.isDirectory()) {
+            logger.warn("WARN: {} missing (legacy -Dphantom.classes fallback only; layer jar is the payload)", layerClasses)
+        }
+    }
+}
+
+tasks.named("runClient", JavaExec) {
+    dependsOn 'checkPhantomPayload', 'jar'
+    if (phantomWorkdirOverride != null && !phantomWorkdirOverride.isEmpty()) {
+        workingDir = file(phantomWorkdirOverride)
+    }
+    def pjvm = new ArrayList<String>()
+    // FORGE-005: JDK21-safe @ObjectHolder write uses sun.misc.Unsafe.theUnsafe.
+    pjvm.add("--add-opens=jdk.unsupported/sun.misc=ALL-UNNAMED")
+    pjvm.add("-Dphantom.classes=" + layerClasses.absolutePath)
+    pjvm.add("-Dphantom.libs=" + mcpLibs())
+    pjvm.add("-Dphantom.jar17=" + new File(mcpJars, 'versions/1.7.10/1.7.10.jar').absolutePath)
+    pjvm.add("-Dphantom.natives=" + new File(mcpJars, 'versions/1.7.10/1.7.10-natives').absolutePath)
+    pjvm.add("-Dphantom.assets=" + new File(mcpJars, 'assets').absolutePath)
+    pjvm.add("-Dphantom.mcpCsvDir=" + new File(mcpRoot, 'mcp/conf').absolutePath)
+    pjvm.add(phantomGamedirOverride != null && !phantomGamedirOverride.isEmpty()
+        ? "-Dphantom.gamedir=" + phantomGamedirOverride
+        : "-Dphantom.gamedir=/tmp/phantom-fabric-run")
+    // Single-jar payload: -Dphantom.layerJar = the merged 1.7.10 payload. phantom extraJars =
+    // ASM 5.0.3 + transformer (loader + its bundled mtn.core copy) + fake-api.
+    // CLASSLOADER BOUNDARY: this host jar is NOT on the phantom URL set — the phantom world must
+    // never see the fabric-dependent host classes (FML discovery chokes on net.fabricmc.*).
+    pjvm.add("-Dphantom.layerJar=" + layerJar.absolutePath)
+    String legacyExtra = phantomExtraJars
+    String mtnExtra = [mtnAsm.absolutePath, transJar.absolutePath, fakeJar.absolutePath].join(File.pathSeparator)
+    pjvm.add("-Dphantom.extraJars=" + (legacyExtra == null || legacyExtra.isEmpty() ? mtnExtra : legacyExtra + File.pathSeparator + mtnExtra))
+    if (phantomModsDir != null && !phantomModsDir.isEmpty())      pjvm.add("-Dphantom.modsDir=" + phantomModsDir)
+    else                                                          pjvm.add("-Dphantom.modsDir=" + layerMods.absolutePath)
+    if (phantomModsEntry != null && !phantomModsEntry.isEmpty())  pjvm.add("-Dphantom.modsEntry=" + phantomModsEntry)
+    if (phantomForgeJar != null && !phantomForgeJar.isEmpty())    pjvm.add("-Dphantom.forgeJar=" + phantomForgeJar)
+    def phantomRuntimeOnly = System.getProperty("phantom.runtimeOnly")
+    if (phantomRuntimeOnly != null && !phantomRuntimeOnly.isEmpty()) pjvm.add("-Dphantom.runtimeOnly=" + phantomRuntimeOnly)
+    def phantomShowWindow = System.getProperty("phantom.showWindow")
+    if (phantomShowWindow != null && !phantomShowWindow.isEmpty()) pjvm.add("-Dphantom.showWindow=" + phantomShowWindow)
+    def phantomTouch = System.getProperty("phantom.touch")
+    if (phantomTouch != null && !phantomTouch.isEmpty()) pjvm.add("-Dphantom.touch=" + phantomTouch)
+    def phantomSelftest = System.getProperty("phantom.selftest")
+    if (phantomSelftest != null && !phantomSelftest.isEmpty()) pjvm.add("-Dphantom.selftest=" + phantomSelftest)
+    def phantomClassDump = System.getProperty("phantom.classDump")
+    if (phantomClassDump != null && !phantomClassDump.isEmpty()) pjvm.add("-Dphantom.classDump=" + phantomClassDump)
+    def phantomCoverage = System.getProperty("phantom.coverage")
+    def phantomCoverageFile = System.getProperty("phantom.coverageFile", file("reports/jacoco-phantom.exec").absolutePath)
+    def phantomCoverageIncludes = System.getProperty("phantom.coverageIncludes", "mtn.minecraft_layer.*:mtn.forge_layer.*")
+    if (phantomCoverage != null && !phantomCoverage.isEmpty())
+        pjvm.add("-javaagent:" + file("tools/jacoco/jacocoagent.jar").absolutePath +
+                "=destfile=" + phantomCoverageFile + ",includes=" + phantomCoverageIncludes)
+    def phantomAutoClose = System.getProperty("phantom.auto_close_secs")
+    if (phantomAutoClose != null && !phantomAutoClose.isEmpty()) pjvm.add("-Dphantom.auto_close_secs=" + phantomAutoClose)
+    def phantomIdle = System.getProperty("phantom.idle_secs")
+    if (phantomIdle != null && !phantomIdle.isEmpty()) pjvm.add("-Dphantom.idle_secs=" + phantomIdle)
+    def phantomWorld = System.getProperty("phantom.world")
+    if (phantomWorld != null && !phantomWorld.isEmpty()) pjvm.add("-Dphantom.world=" + phantomWorld)
+    def phantomWorldType = System.getProperty("phantom.worldType")
+    if (phantomWorldType != null && !phantomWorldType.isEmpty()) pjvm.add("-Dphantom.worldType=" + phantomWorldType)
+    def phantomWorldName = System.getProperty("phantom.worldName")
+    if (phantomWorldName != null && !phantomWorldName.isEmpty()) pjvm.add("-Dphantom.worldName=" + phantomWorldName)
+    def phantomWorldDriven = System.getProperty("phantom.worldDriven")
+    if (phantomWorldDriven != null && !phantomWorldDriven.isEmpty()) pjvm.add("-Dphantom.worldDriven=" + phantomWorldDriven)
+    jvmArgs(pjvm)
+}
+
+jar {
+    manifest {
+        attributes(
+            'Implementation-Title': 'Mod-Transmuder-Next',
+            'Implementation-Vendor': 'MTN'
+        )
+    }
+    archiveBaseName = 'mod-transmuder-next'
+    archiveVersion = ''
+}
+
+// The production Fabric mod jar (obfuscated-mapped, drop into mods/) carries the same name.
+tasks.named('remapJar') {
+    archiveBaseName = 'mod-transmuder-next'
+    archiveVersion = ''
+}

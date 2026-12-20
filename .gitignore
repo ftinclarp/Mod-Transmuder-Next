@@ -8,6 +8,7 @@ build/
 *.lock
 *.log
 !gradle/wrapper/gradle-wrapper.jar
+!tools/jacoco/*.jar
 
 # IDE
 .idea/
@@ -25,3 +26,6 @@ in-mods/
 
 # Local config — copy config.example.json to config.json
 config.json
+
+# Local runtime directory (Loom runClient: world saves, options.txt, logs)
+run/

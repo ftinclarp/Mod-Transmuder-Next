@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "phantom-fabric",
+  "version": "0.1.0",
+  "name": "Phantom Fabric",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["example.phantom.PhantomBridge"],
+    "client": ["example.phantom.PhantomBridgeClient", "example.phantom.PhantomSelftest"]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.9",
+    "minecraft": "~1.21.1",
+    "java": ">=21"
+  }
+}

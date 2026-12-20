@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "mtn_example:block/mychest_block"
+    }
+  }
+}

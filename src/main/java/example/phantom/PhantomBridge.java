@@ -1,0 +1,1036 @@
+package example.phantom;
+
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import net.minecraft.block.AbstractBlock;
+import net.minecraft.block.Block;
+import net.minecraft.block.MapColor;
+import net.minecraft.item.BlockItem;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemGroups;
+import net.minecraft.registry.Registries;
+import net.minecraft.registry.Registry;
+import net.minecraft.util.Identifier;
+
+import java.io.File;
+import java.io.FileWriter;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+
+import mtn.core.RuntimeConfig;
+import mtn.core.UrlAssembler;
+
+public class PhantomBridge implements ModInitializer {
+    private static final Logger LOG = LoggerFactory.getLogger("phantom-bridge");
+
+    /** RUNTIME-001 STEP 2/3: registry facts captured from the phantom 1.7.10 ExampleMod side
+     *  (filled by the headless runtimeOnly boot, read by the Fabric proxy registration). */
+    private static final List<Object[]> phantomRegistryFacts = new ArrayList<>();
+    private static volatile boolean phantomRegistryReady = false;
+    /** MTN-WORKING-COVERAGE-002 GOAL 3: the phantom loader, exposed so the 1.21.1 host can drive the
+     *  phantom client into a real integrated world and cleanly stop+save it. Set after creation. */
+    static volatile URLClassLoader phantomCL;
+
+    /**
+     * T-5.1 lifecycle helper: reflectively calls org.lwjgl.opengl.Display.destroy() using the
+     * phantom URLClassLoader as the calling thread's context (phantom CL loads LWJGL 2.9.1).
+     * All exceptions swallowed by design — best-effort teardown only.
+     * NOTE (T-5.1 empirical): LWJGL 2.9.1 Display.destroy() can only run on the thread that owns
+     * the GL context (cross-thread it throws IllegalStateException and the display survives) — see
+     * reports/T-5.1.md and the DRepro evidence. On a JVM shutdown hook thread this is fine to
+     * attempt (best-effort), but it must not be the sole mechanism for closing the phantom window.
+     */
+    private static void destroyPhantomDisplay(URLClassLoader cl) {
+        try {
+            Thread.currentThread().setContextClassLoader(cl);
+            Class<?> display = cl.loadClass("org.lwjgl.opengl.Display");
+            Method destroy = display.getMethod("destroy");
+            destroy.invoke(null);
+        } catch (Throwable t) {
+            Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+            LOG.info("phantom.displayDestroy: swallowed " + t + " (cause=" + c.getClass().getName() + ": " + c.getMessage() + ")");
+        }
+    }
+
+    /**
+     * T-5.1 auto-close helper: end the phantom 1.7.10 main loop the same way a real window close
+     * does. In phantom Minecraft.runGameLoop() a genuine window-close (Display.isCloseRequested())
+     * calls {@code Minecraft.shutdown()} which just sets the volatile {@code running=false}. We do
+     * the equivalent via the phantom CL: {@code Minecraft.getMinecraft().shutdown()}. The phantom
+     * thread then leaves its loop itself and runs its finally -> shutdownMinecraftApplet() ->
+     * "Stopping!" -> Display.destroy() (on its OWN thread, which works) -> System.exit.
+     * No phantom code is touched: both methods are public phantom API, called via reflection.
+     */
+    private static void shutdownPhantomMainLoop(URLClassLoader cl) {
+        try {
+            Thread.currentThread().setContextClassLoader(cl);
+            Class<?> mc = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.Minecraft");
+            Method getMc = mc.getMethod("getMinecraft");
+            Object inst = getMc.invoke(null);
+            if (inst != null) {
+                Method shutdown = mc.getMethod("shutdown");
+                shutdown.invoke(inst);
+                LOG.info("phantom.auto_close: Minecraft.getMinecraft().shutdown() invoked (volatile running=false)");
+            } else {
+                LOG.info("phantom.auto_close: getMinecraft() returned null; cannot shutdown");
+            }
+        } catch (Throwable t) {
+            LOG.info("phantom.auto_close: shutdown() failed, swallowed " + t);
+        }
+    }
+
+    /** T-5.1: parse -Dphantom.*_secs (0/absent => gate OFF). */
+    private static long parseSecsProp(String name) {
+        try {
+            long v = Long.parseLong(System.getProperty(name, "0"));
+            return v > 0 ? v : 0L;
+        } catch (NumberFormatException e) {
+            return 0L;
+        }
+    }
+
+    /**
+     * T-5.2 grab-inventory probe (TEST-ONLY, gated by -Dphantom.grab_probe_secs=N>0).
+     * Every ~2 s for N seconds logs, to the runClient console, four facts:
+     *  - phantom side (reflection on the phantom CL, LWJGL 2.9.1): org.lwjgl.input.Mouse.isGrabbed()
+     *    and org.lwjgl.opengl.Display.isCreated()
+     *  - 1.21.1 side (direct import, LWJGL 3): MinecraftClient.getInstance().mouse.isCursorLocked()
+     *    (the 1.21.1 equivalent of "cursor grabbed"), MinecraftClient.getInstance().isWindowFocused(),
+     *    plus the 1.21.1 Window native handle + geometry (getX/getY/getWidth/getHeight).
+     * Purpose: detect whether BOTH games report an active cursor grab at the same instant — the
+     * classic two-WM one-cursor conflict — or only one at a time.
+     * OFF by default (N<=0/absent => probe thread never started).
+     */
+    /** MTN-WORKING-COVERAGE-002: the phantom 1.7.10 integrated server driven directly from the host
+     *  (set by drivePhantomWorld; used by cleanShutdownPhantomWorld to save+stop). */
+    static volatile Object phantomIntegratedServer;
+
+    /** MTN-WORKING-COVERAGE-002 GOAL 3 driver: -Dphantom.world=<seed> -> once the phantom 1.7.10
+     *  client is fully booted (main menu), start the phantom IntegratedServer DIRECTLY from the host
+     *  (no client loading screen, no GL on this thread): worldgen, server tick, entities, commands.
+     *  Host code only; no phantom structure edits. Stop/save handled by cleanShutdownPhantomWorld. */
+    private static void drivePhantomWorld(URLClassLoader cl, long seed, String worldType, String name) {
+        new Thread(() -> {
+            Thread.currentThread().setContextClassLoader(cl);
+            try {
+                Class<?> mcCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.Minecraft");
+                Method getMc = mcCl.getMethod("getMinecraft");
+                Object mc = null;
+                long deadline = System.currentTimeMillis() + 90_000L;
+                while (System.currentTimeMillis() < deadline) {
+                    Object cand = getMc.invoke(null);
+                    if (cand != null) {
+                        // READY = startGame() finished: entityRenderer exists, not already in a world.
+                        Field er = mcCl.getField("entityRenderer");
+                        Field world = mcCl.getField("theWorld");
+                        if (er.get(cand) != null && world.get(cand) == null) { mc = cand; break; }
+                    }
+                    Thread.sleep(400L);
+                }
+                if (mc == null) { LOG.warn("phantom.world: Minecraft instance never appeared; driver skipped"); return; }
+                Thread.sleep(1500L);   // let the client settle into the main loop
+
+                Class<?> wsCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.WorldSettings");
+                Class<?> gtCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.WorldSettings$GameType");
+                Class<?> wtCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.WorldType");
+                Constructor<?> wsCtor = wsCl.getConstructor(long.class, gtCl, boolean.class, boolean.class, wtCl);
+                Object gameType = Enum.valueOf((Class) gtCl, "SURVIVAL");
+                // 1.7.10 WorldType is a CLASS with public static final fields (DEFAULT/FLAT/
+                // LARGE_BIOMES/AMPLIFIED), not an enum.
+                Object worldTypeVal = wtCl.getField(worldType.toUpperCase(java.util.Locale.ROOT)).get(null);
+                Object settings = wsCtor.newInstance(seed, gameType, true, false, worldTypeVal);
+
+                Class<?> isCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.server.integrated.IntegratedServer");
+                Constructor<?> ctor = isCl.getConstructor(mcCl, String.class, String.class, wsCl);
+                Object server = ctor.newInstance(mc, "PhantomWorld", name, settings);
+                phantomIntegratedServer = server;
+                LOG.info("phantom.world: starting phantom 1.7.10 IntegratedServer '" + name
+                        + "' seed=" + seed + " type=" + worldType + " directly from host (no loading screen)");
+                server.getClass().getMethod("startServerThread").invoke(server);
+                exercisePhantomServerActions(cl, server);
+            } catch (Throwable t) {
+                Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+                LOG.warn("phantom.world: driver failed: " + c, c);
+            }
+        }, "phantom-world-driver").start();
+    }
+
+    /** After the phantom integrated server is up, spawn real entities and run command-manager
+     *  commands once the world server exists (entities tick in subsequent server ticks; commands hit
+     *  vanilla subsystems). All host-side reflection; purely a coverage/action driver. */
+    private static void exercisePhantomServerActions(ClassLoader cl, Object server) {
+        new Thread(() -> {
+            Thread.currentThread().setContextClassLoader(cl);
+            try {
+                Class<?> msgCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.server.MinecraftServer");
+                Object world = null;
+                long deadline = System.currentTimeMillis() + 60_000L;
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        Object w = msgCl.getMethod("getWorldServer", int.class).invoke(server, 0);
+                        if (w != null) { world = w; break; }
+                    } catch (Throwable ignore) { }
+                    try {
+                        Field worlds = msgCl.getField("worldServers");
+                        Object[] arr = (Object[]) worlds.get(server);
+                        if (arr != null && arr.length > 0 && arr[0] != null) { world = arr[0]; break; }
+                    } catch (Throwable ignore) { }
+                    Thread.sleep(500L);
+                }
+                if (world == null) { LOG.warn("phantom.world.actions: world server never appeared; skip entities/commands"); return; }
+                LOG.info("phantom.world.actions: world server ready -> spawning entities + running commands");
+                spawnWorldEntities(cl, world);
+                runWorldCommands(cl, server);
+            } catch (Throwable t) {
+                Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+                LOG.warn("phantom.world.actions: driver failed: " + c);
+            }
+        }, "phantom-server-actions").start();
+    }
+
+    private static void spawnWorldEntities(ClassLoader cl, Object world) {
+        try {
+            Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+            Class<?> zombieCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.monster.EntityZombie");
+            Class<?> cowCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.passive.EntityCow");
+            Class<?> arrowCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.projectile.EntityArrow");
+            Constructor<?>[] ctors = { zombieCl.getConstructor(worldCl), cowCl.getConstructor(worldCl), arrowCl.getConstructor(worldCl) };
+            Object[] ents = new Object[ctors.length];
+            for (int i = 0; i < ctors.length; i++) {
+                ents[i] = ctors[i].newInstance(world);
+                worldCl.getMethod("spawnEntityInWorld", cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.Entity"))
+                        .invoke(world, ents[i]);
+            }
+            LOG.info("phantom.world.entities: spawned " + ents.length + " entities (zombie/cow/arrow) at 0,~64,0");
+            Thread.sleep(2000L);   // let a couple server ticks push AI/pathing
+        } catch (Throwable t) {
+            Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+            LOG.warn("phantom.world.entities: skipped/failed: " + c);
+        }
+    }
+
+    private static void runWorldCommands(ClassLoader cl, Object server) {
+        try {
+            Class<?> msgCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.server.MinecraftServer");
+            Class<?> senderCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.command.ICommandSender");
+            Object cm = msgCl.getMethod("getCommandManager").invoke(server);
+            Method exec = cm.getClass().getMethod("executeCommand", senderCl, String.class);
+            String[] cmds = {
+                "time set 1000", "weather rain 10", "difficulty 2", "seed",
+                "summon Zombie 2 70 2", "summon Cow 4 70 2", "summon Arrow 6 70 2",
+                "spawnpoint @p 0 70 0", "time query day", "clear @p"
+            };
+            for (String c : cmds) {
+                try {
+                    exec.invoke(cm, server, c);
+                } catch (Throwable t2) { LOG.warn("phantom.world.cmd: '" + c + "' -> " + t2.getCause()); }
+            }
+            LOG.info("phantom.world.commands: executed " + cmds.length + " vanilla commands on the phantom server");
+        } catch (Throwable t) {
+            Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+            LOG.warn("phantom.world.commands: skipped/failed: " + c);
+        }
+    }
+
+    /** MTN-WORKING-COVERAGE-002: cleanly stop + save the phantom integrated world. The 1.21.1 host
+     *  calls this BEFORE scheduleStop() when -Dphantom.worldDriven=true: stop the integrated server
+     *  first so the world is saved (NBT/RegionFile), then end the client main loop like a window
+     *  close. Swallows errors by design (best-effort). */
+    static void cleanShutdownPhantomWorld() {
+        URLClassLoader cl = phantomCL;
+        if (cl == null) { return; }
+        Thread.currentThread().setContextClassLoader(cl);
+        try {
+            Class<?> mcCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.Minecraft");
+            Method getMc = mcCl.getMethod("getMinecraft");
+            Object mc = getMc.invoke(null);
+            if (mc == null) { LOG.info("phantom.world.cleanstop: no Minecraft instance; nothing to stop"); return; }
+            Method getServer = mcCl.getMethod("getIntegratedServer");
+            Object server = getServer.invoke(mc);
+            if (server == null) server = phantomIntegratedServer;   // direct host-driven server (no client link)
+            if (server != null) {
+                LOG.info("phantom.world.cleanstop: stopping phantom IntegratedServer (saves world)");
+                server.getClass().getMethod("stopServer").invoke(server);
+            } else {
+                LOG.info("phantom.world.cleanstop: no integrated server (nothing to save)");
+            }
+            LOG.info("phantom.world.cleanstop: Minecraft.shutdown()");
+            mcCl.getMethod("shutdown").invoke(mc);
+        } catch (Throwable t) {
+            Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+            LOG.warn("phantom.world.cleanstop: swallowed " + c);
+        }
+    }
+
+    private static void startGrabProbe(URLClassLoader cl, long secs) {
+        Thread probe = new Thread(() -> {
+            long deadline = System.currentTimeMillis() + secs * 1000L;
+            while (System.currentTimeMillis() < deadline) {
+                long t = (deadline - System.currentTimeMillis()) / 1000L;
+                StringBuilder sb = new StringBuilder();
+                sb.append("phantom.grab_probe t-").append(t).append('s');
+                // phantom side (reflection on phantom LWJGL 2.9.1)
+                try {
+                    Thread.currentThread().setContextClassLoader(cl);
+                    Class<?> mouse = cl.loadClass("org.lwjgl.input.Mouse");
+                    Class<?> display = cl.loadClass("org.lwjgl.opengl.Display");
+                    Object grabbed = mouse.getMethod("isGrabbed").invoke(null);
+                    Object created = display.getMethod("isCreated").invoke(null);
+                    sb.append(" | phantom{Mouse.isGrabbed=").append(grabbed)
+                      .append(", Display.isCreated=").append(created).append('}');
+                } catch (Throwable t2) {
+                    sb.append(" | phantom{probe-err=").append(t2).append('}');
+                }
+                // 1.21.1 side (direct import)
+                try {
+                    net.minecraft.client.MinecraftClient mc = net.minecraft.client.MinecraftClient.getInstance();
+                    if (mc == null || mc.getWindow() == null) {
+                        sb.append(" | fabric{client-not-ready}");
+                    } else {
+                        net.minecraft.client.util.Window win = mc.getWindow();
+                        boolean cursorLocked = mc.mouse != null && mc.mouse.isCursorLocked();
+                        sb.append(" | fabric{cursorLocked=").append(cursorLocked)
+                          .append(", windowFocused=").append(mc.isWindowFocused())
+                          .append(", winHandle=").append(win.getHandle())
+                          .append(", geo=").append(win.getX()).append(',').append(win.getY())
+                          .append(' ').append(win.getWidth()).append('x').append(win.getHeight()).append('}');
+                    }
+                } catch (Throwable t3) {
+                    sb.append(" | fabric{probe-err=").append(t3).append('}');
+                }
+                LOG.info(sb.toString());
+                try {
+                    Thread.sleep(2000L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+            LOG.info("phantom.grab_probe: finished after " + secs + "s (TEST gated, now off)");
+        }, "phantom-grab-probe");
+        probe.setDaemon(true);
+        probe.start();
+    }
+
+    @Override
+    public void onInitialize() {
+        // MTN-REARCH-001: runtime config + phantom URL assembly now live in the version-agnostic
+        // core (Mod-Transmuder-Next, mtn.core). The host keeps the 1.7.10-specific plumbing below
+        // (mods staging, FML bootstrap, registry capture, 1.21.1 proxies).
+        RuntimeConfig cfg = RuntimeConfig.fromSystem();
+        UrlAssembler assembler = new UrlAssembler(cfg);
+        if (!assembler.enabled()) {
+            LOG.info("phantom.disabled = no -Dphantom.layerJar (file) / -Dphantom.classes (dir); skipping 1.7.10 client");
+            return;
+        }
+        String classes = cfg.classesDir;
+        String natives = cfg.natives;
+        if (natives != null && !natives.isEmpty()) {
+            System.setProperty("org.lwjgl.librarypath", natives);
+        }
+        String assets = cfg.assets;
+        String gamedir = cfg.gamedir;
+        String forgeJar = cfg.forgeJar;    // legacy input; mirrors FML fmlLocation/forgeLocation below
+        String jar17 = cfg.jar17;
+
+        List<URL> urls;
+        try {
+            // MTN-REARCH-001: base URL set from core — single-jar payload (MTN-layer-1.7.10) OR
+            // legacy forgeJar+classes, then extraJars (ASM + core + transformer + fake-api), then
+            // 1.7.10 libs + jar17. URL order = first-wins (structure is law).
+            urls = assembler.build();
+            LOG.info("phantom.urls: " + urls.size() + " URLs"
+                    + " (" + (assembler.layerMode()
+                            ? "layerJar=" + new File(cfg.layerJar).getName()
+                            : "legacy forgeJar+classes") + ")");
+            for (URL u : urls) {
+                if (u.toExternalForm().endsWith(".jar") || u.toExternalForm().endsWith(".class")) {
+                    LOG.info("phantom.url: " + u);
+                }
+            }
+            // MOD-003: -Dphantom.modsDir=<abs dir> -> stage arbitrary mod jars onto the phantom CL
+            // (a dedicated dir, NOT run/mods, NOT the 1.21.1 mods). Absent/empty => nothing added.
+            String modsDir = System.getProperty("phantom.modsDir", "");
+            java.util.Set<URL> modsUrls = new java.util.HashSet<>();
+            final boolean[] fmlModsStaged = { false }; // RUNTIME-001: a mod jar was staged for FML discovery
+            List<File> modFiles = new ArrayList<>();     // RUNTIME-001: original mod jars (pre-relocated below)
+            if (!modsDir.isEmpty()) {
+                File dir = new File(modsDir);
+                if (dir.isDirectory()) {
+                    File[] jars = dir.listFiles((d, n) -> n.endsWith(".jar"));
+                    if (jars != null && jars.length > 0) {
+                        for (File j : jars) { modFiles.add(j); }
+                        LOG.info("phantom.modsDir: found " + jars.length + " mod jar(s) in " + modsDir + " (RUNTIME-001: pre-relocate + FML discovery)");
+                    } else {
+                        LOG.info("phantom.modsDir: no jars (nothing staged)");
+                    }
+                } else {
+                    LOG.info("phantom.modsDir: ignored (not a dir): " + modsDir);
+                }
+            }
+            // RUNTIME-001 STEP 1: pre-relocate + stage mod jars. A relocated copy (namespace
+            // cpw.mods.fml..->mtn.forge_layer.., net.minecraft*->mtn.*, plus SRG->MCP remap) of each
+            // mod jar goes under gamedir/relocated-mods/ and onto the phantom CL. FML's DISCOVERY
+            // ASM-parses jar bytes directly and keys its ASMDataTable by the annotation names it
+            // finds — so @Mod/@SidedProxy/@EventHandler must appear under the RELOCATED names
+            // (matching the phantom FML's lookups), otherwise discovery/event wiring fails. Runtime
+            // class loading through the phantom CL re-runs the same per-class Relocator idempotently.
+            if (!modFiles.isEmpty()) {
+                try {
+                    ClassLoader tool = new URLClassLoader(urls.toArray(new URL[0]), ClassLoader.getPlatformClassLoader());
+                    Class<?> relocatorCl = tool.loadClass("example.phantom.launch.Relocator");
+                    Method remapJar = relocatorCl.getMethod("remapJar", File.class, File.class, String.class);
+                    String mcpCsv = System.getProperty("phantom.mcpCsvDir", "/mnt/Storage/dev/projects/java/mtn/MTN-1.7.10-mcp/mcp/conf");
+                    File outDir = new File(gamedir, "relocated-mods");
+                    if (!outDir.isDirectory()) { outDir.mkdirs(); }
+                    for (File j : modFiles) {
+                        File out = new File(outDir, j.getName());
+                        remapJar.invoke(null, j, out, mcpCsv);
+                        URL ru = out.toURI().toURL();
+                        urls.add(ru);
+                        modsUrls.add(ru); // MOD-006: mods-jar relocation filter (no-op on re-run)
+                        LOG.info("phantom.modsDir: pre-relocated " + j.getName() + " -> " + out + " staged for FML discovery");
+                    }
+                    fmlModsStaged[0] = true;
+                } catch (Throwable t) {
+                    LOG.error("phantom.modsDir: pre-relocation failed", t);
+                }
+            }
+
+            // FORGE-003 / T-6: the phantom 1.7.10 loader is now a phantom-CL SUBCLASS of the
+            // RELOCATED launchwrapper LaunchClassLoader (example.phantom.launch.PhantomLaunchLoader),
+            // so FML's Loader.<init> -> ModClassLoader.<init> cast succeeds (the loader that
+            // defines the FML classes must BE a LaunchClassLoader). Because it extends a phantom-CL
+            // class, it cannot be referenced from the Fabric class loader: PhantomBridge loads it
+            // via a bootstrap URLClassLoader over the SAME phantom URL set (parent=PlatformCL) and
+            // instantiates it reflectively. The loader keeps all MTN intercepts + mods-jar remap
+            // internally (username task FORGE-003):
+            //   - mtn/*  => System.exit:(I)V -> POP NOP NOP (T-6.B, prevents phantom JVM-kill)
+            //   - org/lwjgl/opengl/LinuxDisplay => mapRaised(JJ)V -> POP2 POP2 NOP (T-6.A, hidden)
+            //   - payload/mods/*.jar classes => namespace relocation + SRG->MCP remap (MOD-006/7)
+            // Isolation unchanged: java./javax./sun./jdk. route to the platform loader, everything
+            // else loads from the phantom URLs only (Fabric invisible to phantom, and vice versa).
+            URL[] urlArray = urls.toArray(new URL[0]);
+            ClassLoader platform = ClassLoader.getPlatformClassLoader();
+            URLClassLoader bootstrap = new URLClassLoader(urlArray, platform);
+            Class<?> loaderClazz;
+            try {
+                loaderClazz = bootstrap.loadClass("example.phantom.launch.PhantomLaunchLoader");
+            } catch (ClassNotFoundException e) {
+                LOG.error("phantom.launch: PhantomLaunchLoader not on the phantom URL set - the MTN-transformer-1.7.10 jar supplies it (check -Dphantom.extraJars)", e);
+                return;
+            }
+            // FORGE-004: -Dphantom.showWindow=true skips the T-6.A hide-mapRaised intercept so the
+            // phantom 1.7.10 window is actually MAPPED+visible on :0 (for manual "touch the mod"
+            // runs); default (absent/false) keeps it hidden exactly as before.
+            boolean showWindow = "true".equalsIgnoreCase(System.getProperty("phantom.showWindow", "false"));
+            boolean hideMap = !showWindow;
+            // RUNTIME-001 STEP 2: headless runtime mode (FML lifecycle + registry capture, then
+            // stop before the client render loop/menu -- no window, no LWJGL2 render, no sound).
+            boolean runtimeOnly = "true".equalsIgnoreCase(System.getProperty("phantom.runtimeOnly", "false"));
+            LOG.info("phantom.window: showWindow=" + showWindow
+                    + " (hideMap=" + hideMap + "; -Dphantom.showWindow=true reveals the phantom window, default hidden)");
+            LOG.info("phantom.runtimeOnly: " + runtimeOnly
+                    + " (true=headless FML load to LoadComplete + registry capture + 1.21.1 proxy registration, then stop)");
+
+            Constructor<?> pllCtor = loaderClazz.getConstructor(
+                    URL[].class, boolean.class, boolean.class, URL[].class, String.class);
+            URLClassLoader cl = (URLClassLoader) pllCtor.newInstance(
+                    urlArray,
+                    true,                                  // nopExit
+                    hideMap,                               // hideMap (hidden phantom window unless showWindow)
+                    modsUrls.toArray(new URL[0]),          // mods jars get relocation+remap
+                    System.getProperty("phantom.mcpCsvDir", "/mnt/Storage/dev/projects/java/mtn/MTN-1.7.10-mcp/mcp/conf"));
+            phantomCL = cl;
+            boolean isLcl = bootstrap.loadClass("mtn.minecraft_layer.net.minecraft.launchwrapper.LaunchClassLoader").isInstance(cl);
+            String srgCsv = "(mapping-source-ref-unavailable)";
+            try {
+                srgCsv = String.valueOf(loaderClazz.getMethod("relocatorMappingSource").invoke(cl));
+            } catch (Throwable t) { /* logging nicety only */ }
+            LOG.info("phantom.classloader: " + loaderClazz.getName()
+                    + " urls=" + urlArray.length + " parent=platform(isolated) instanceofLaunchClassLoader=" + isLcl
+                    + " intercept=[mtn/->System.exit-NOP, LinuxDisplay->" + (hideMap ? "hide-mapRaised" : "showMapRaised")
+                    + "] srg-csv=" + srgCsv);
+
+            // FORGE-003: we never ran launchwrapper's Launch.main, so FML's cross-references to the
+            // relocated launchwrapper statics (Launch.classLoader used by ModClassLoader.addFile /
+            // CoreModManager reads Launch.blackboard) would NPE. Populate them explicitly.
+            try {
+                Class<?> launch = bootstrap.loadClass("mtn.minecraft_layer.net.minecraft.launchwrapper.Launch");
+                launch.getField("classLoader").set(null, cl);
+                launch.getField("blackboard").set(null, new HashMap<String, Object>());
+                launch.getField("minecraftHome").set(null, new File(gamedir));
+                if (!assets.isEmpty()) launch.getField("assetsDir").set(null, new File(assets));
+                LOG.info("phantom.launch: Launch.classLoader/blackboard/minecraftHome/assetsDir populated (FML hooks)");
+            } catch (Throwable t) {
+                LOG.warn("phantom.launch: Launch static population failed (swallowed)", t);
+            }
+
+            // FORGE-003/005: FML Loader requires its bootstrap data; the real flow is
+            // FMLTweaker -> FMLInjectionData.build(gameDir, Launch.classLoader) -> sets the version
+            // statics from the FML jar's fmlversion.properties + minecraftHome, then
+            // Loader.injectData(FMLInjectionData.data()). We boot Minecraft.main directly, so mirror
+            // that EXACTLY via reflection on the phantom-CL copies (Loader/FMLInjectionData are
+            // defined by cl, not delegated to bootstrap). MUST run before anything triggers
+            // Loader.instance(), else Loader.<init> throws "detected null"/ForgeModContainer NPEs
+            // on FMLInjectionData.data()[6] (minecraftHome).
+            try {
+                Class<?> lcl = bootstrap.loadClass("mtn.minecraft_layer.net.minecraft.launchwrapper.LaunchClassLoader");
+                // (1) FMLInjectionData.build(gamedir, cl): sets minecraftHome + version statics
+                //     from the forge jar's fmlversion.properties (7.99.40.1614 / 1.7.10 / 9.05).
+                Class<?> fmlInj = cl.loadClass("mtn.forge_layer.cpw.mods.fml.relauncher.FMLInjectionData");
+                Method build = fmlInj.getDeclaredMethod("build", File.class, lcl); // package-private
+                build.setAccessible(true);
+                build.invoke(null, new File(gamedir), cl);
+                // (2) injected containers: FQCNs for Loader's Class.forName(name,true,loader)
+                //     instantiation loop: FML container (no-arg ctor, getSource via fmlLocation)
+                //     + Forge container (no-arg ctor, getSource via FMLForgePlugin.forgeLocation).
+                Field containersF = fmlInj.getField("containers");
+                List<String> containers = new ArrayList<String>();
+                containers.add("mtn.forge_layer.cpw.mods.fml.common.FMLContainer");
+                containers.add("mtn.forge_layer.net.minecraftforge.common.ForgeModContainer");
+                containersF.set(null, containers);
+                // (3) Loader.injectData(FMLInjectionData.data()).
+                Object[] injData = (Object[]) fmlInj.getMethod("data").invoke(null);
+                Class<?> fmlLoader = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.Loader");
+                fmlLoader.getMethod("injectData", Object[].class).invoke(null, (Object) injData);
+                LOG.info("phantom.launch: FML Loader.injectData(FMLInjectionData.data()) set (minecraftHome="
+                        + injData[6] + ", injected=" + injData[7] + ") loader=" + fmlLoader.getClassLoader());
+            } catch (Throwable t) {
+                LOG.warn("phantom.launch: FML Loader.injectData failed (swallowed)", t);
+            }
+
+            // FORGE-004: FML normally learns its side from FMLTweaker -> FMLLaunchHandler.configureForClientLaunch
+            // (setupClient sets BOTH FMLRelaunchLog.side and FMLLaunchHandler.side to Side.CLIENT; the ctor also
+            // calls tweaker.getGameDir() which we have no tweaker for). We boot Minecraft.main directly, so mirror
+            // the minimal side fields on the phantom-CL copies (relauncher/forge classes are defined by cl, not
+            // delegated to bootstrap => single copy). Without this, ProgressManager.pop -> FMLLog.fine ->
+            // FMLRelaunchLog.configureLogging NPEs on side.name() during Minecraft.startGame.
+            try {
+                Class<?> sideClazz = cl.loadClass("mtn.forge_layer.cpw.mods.fml.relauncher.Side");
+                Object client = Enum.valueOf((Class) sideClazz, "CLIENT");
+                Field fmlLogSide = cl.loadClass("mtn.forge_layer.cpw.mods.fml.relauncher.FMLRelaunchLog").getDeclaredField("side");
+                fmlLogSide.setAccessible(true);
+                fmlLogSide.set(null, client);
+                Field launchHandlerSide = cl.loadClass("mtn.forge_layer.cpw.mods.fml.relauncher.FMLLaunchHandler").getDeclaredField("side");
+                launchHandlerSide.setAccessible(true);
+                launchHandlerSide.set(null, client);
+                LOG.info("phantom.launch: FML side=CLIENT set (FMLRelaunchLog.side, FMLLaunchHandler.side = " + client + ")");
+            } catch (Throwable t) {
+                LOG.warn("phantom.launch: FML side=CLIENT set failed (swallowed)", t);
+            }
+
+            // RUNTIME-001 STEP 1: FML's ModContainerFactory.modTypes keys the ORIGINAL @Mod
+            // descriptor at discovery time, but ForgeRemap relocated FML's own Mod annotation to
+            // mtn.forge_layer..., so the raw mod jar (@cpw.mods.fml.common.Mod) is NOT recognized.
+            // Register the ORIGINAL type -> FMLModContainer so Loader.identifyMods builds a real
+            // ModContainer for the staged mod (class is later loaded via the phantom CL, relocated).
+            if (fmlModsStaged[0]) {
+                try {
+                    Class<?> asmTypeCl = cl.loadClass("org.objectweb.asm.Type");
+                    Object origModType = asmTypeCl.getMethod("getObjectType", String.class).invoke(null, "cpw/mods/fml/common/Mod");
+                    Class<?> mcfCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.ModContainerFactory");
+                    Object mcf = mcfCl.getMethod("instance").invoke(null);
+                    mcfCl.getMethod("registerContainerType", asmTypeCl, Class.class)
+                         .invoke(mcf, origModType, cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.FMLModContainer"));
+                    LOG.info("phantom.fml: ModContainerFactory now accepts ORIGINAL @cpw.mods.fml.common.Mod descriptor for FML discovery");
+                } catch (Throwable t) {
+                    LOG.warn("phantom.fml: ModContainerFactory @Mod-type injection failed (swallowed)", t);
+                }
+            }
+
+            // FORGE-005: FML splash / fmlLocation plumbing.
+            // (1) FMLSanityChecker.fmlLocation (normally set by the FML launch call-hook
+            //     FMLSanityChecker.injectData from the "coremodLocation" map entry) drives
+            //     SplashProgress.<clinit> -> createResourcePack(); we never run FML's launch
+            //     call-hooks, so without this it NPEs on `File.isDirectory()` on a null inside
+            //     beginMinecraftLoading. Mirror it to the forge jar (a valid, existing file).
+            try {
+                Class<?> sanity = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.asm.FMLSanityChecker");
+                // MTN-REARCH-001: the FML/Forge payload now lives inside MTN-layer-1.7.10 (single
+                // jar); mirror fmlLocation/forgeLocation there instead of the raw forge jar.
+                File fmlLoc = (!cfg.layerJar.isEmpty() && new File(cfg.layerJar).isFile())
+                        ? new File(cfg.layerJar)
+                        : (forgeJar.isEmpty() ? null : new File(forgeJar));
+                if (fmlLoc != null && fmlLoc.isFile()) {
+                    sanity.getField("fmlLocation").set(null, fmlLoc);
+                }
+                LOG.info("phantom.fml: FMLSanityChecker.fmlLocation=" + fmlLoc);
+                // FORGE-005b: ForgeModContainer.getSource() reads FMLForgePlugin.forgeLocation;
+                // mirror it to the same forge jar too (InjectedModContainer falls back to
+                // "minecraft.jar" when null, but the real source is correct).
+                try {
+                    Class<?> forgePlugin = cl.loadClass("mtn.forge_layer.net.minecraftforge.classloading.FMLForgePlugin");
+                    if (fmlLoc != null) forgePlugin.getField("forgeLocation").set(null, fmlLoc);
+                    LOG.info("phantom.fml: FMLForgePlugin.forgeLocation=" + fmlLoc);
+                } catch (Throwable t2) {
+                    LOG.warn("phantom.fml: forgeLocation set failed (swallowed)", t2);
+                }
+            } catch (Throwable t) {
+                LOG.warn("phantom.fml: fmlLocation set failed (swallowed)", t);
+            }
+            // (2) Disable the FML splash screen: the phantom gamedir's config/splash.properties
+            //     with enabled=false makes SplashProgress.start() (called by
+            //     FMLClientHandler.beginMinecraftLoading) return BEFORE spawning its extra
+            //     SharedDrawable GL thread / splash window. Disabling is preferred for phantom:
+            //     avoids the extra GL thread + splash asset load. (SplashProgress.<clinit> still
+            //     needs fmlLocation above to build its fml/misc resource packs.)
+            try {
+                File splashConfig = new File(gamedir, "config/splash.properties");
+                if (splashConfig.getParentFile() != null) splashConfig.getParentFile().mkdirs();
+                Properties p = new Properties();
+                p.setProperty("enabled", "false");
+                try (FileWriter w = new FileWriter(splashConfig)) {
+                    p.store(w, "Splash screen properties");
+                }
+                LOG.info("phantom.fml: splash disabled (wrote " + splashConfig + " enabled=false)");
+            } catch (Throwable t) {
+                LOG.warn("phantom.fml: splash disable write failed (swallowed)", t);
+            }
+
+            // T-5.1 HOOK 1 (permanent lifecycle fix): JVM shutdown hook that tears down phantom's
+            // LWJGL 2 display (GLX window) when the OUTER JVM shuts down. Registered BEFORE the
+            // phantom thread starts. Runs in a fresh shutdown-hook thread with the phantom CL as
+            // context; swallowed try/catch. Without this, phantom's native display would leak.
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> destroyPhantomDisplay(cl), "phantom-shutdown-display-destroy"));
+            LOG.info("phantom.lifecycle: shutdown-hook registered (Display.destroy on JVM shutdown)");
+
+            // T-5.2 grab-inventory probe (TEST-ONLY, gated by -Dphantom.grab_probe_secs=N>0):
+            // prints both games' cursor-grab/focus state every ~2s for N seconds (see
+            // startGrabProbe). OFF by default (N<=0/absent => no probe thread).
+            long grabProbeSecs = parseSecsProp("phantom.grab_probe_secs");
+            LOG.info("phantom.focus: grab_probe_secs=" + grabProbeSecs + " (TEST gated; >0 arms 2s-interval grab/focus probe)");
+            if (grabProbeSecs > 0) {
+                startGrabProbe(cl, grabProbeSecs);
+            }
+
+            // T-5.1 HOOK 2 (TEST-ONLY, gated by -Dphantom.auto_close_secs=N>0): a daemon timer that,
+            // N seconds after boot, simulates "user closes the phantom window". Per the task it first
+            // reflectively calls Display.destroy(); LWJGL 2.9.1 refuses cross-thread destroy (no-op,
+            // see destroyPhantomDisplay note), so to actually end the phantom main loop we then invoke
+            // Minecraft.getMinecraft().shutdown() — the exact method phantom's runGameLoop() calls on
+            // a real window close. OFF by default (N<=0/absent => no timer).
+            long autoCloseSecs = parseSecsProp("phantom.auto_close_secs");
+            LOG.info("phantom.lifecycle: auto_close_secs=" + autoCloseSecs + " (TEST gated; >0 arms Timer->close phantom window)");
+            if (autoCloseSecs > 0) {
+                Thread autoClose = new Thread(() -> {
+                    try {
+                        Thread.sleep(autoCloseSecs * 1000L);
+                        LOG.info("phantom.auto_close: firing simulate-close after " + autoCloseSecs + "s (test)");
+                        destroyPhantomDisplay(cl);          // spec'd first attempt (cross-thread no-op)
+                        shutdownPhantomMainLoop(cl);        // real close-path equivalent (ends the loop)
+                        LOG.info("phantom.auto_close: simulate-close initiated");
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                }, "phantom-auto-close");
+                autoClose.setDaemon(true);
+                autoClose.start();
+            }
+
+            Thread t = new Thread(() -> {
+                Thread.currentThread().setContextClassLoader(cl);
+                try {
+                    if (runtimeOnly) {
+                        headlessFmlBoot(cl);
+                    } else {
+                        Class<?> start = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.main.Main");
+                        Method main = start.getMethod("main", String[].class);
+                        LOG.info("phantom.bootstrap: invoking Main.main via reflection");
+                        main.invoke(null, (Object) new String[]{
+                            "--username", "Phantom", "--accessToken", "0",
+                            "--version", "1.7.10",
+                            "--gameDir", gamedir,
+                            "--assetsDir", assets,
+                            "--assetIndex", "1.7.10",
+                            "--userProperties", "{}"});
+                    }
+                } catch (Throwable t2) {
+                    LOG.error("phantom thread threw", t2);
+                }
+            }, "phantom-1.7.10");
+            t.setDaemon(true);
+            t.start();
+
+            // MTN-WORKING-COVERAGE-002 GOAL 3: -Dphantom.world=<seed> -> once the phantom client is
+            // at the menu, drive it into a real 1.7.10 integrated world (non-runtimeOnly only — the
+            // menu is where launchIntegratedServer is called from). Clean stop/save when the host
+            // exits with -Dphantom.worldDriven=true (see PhantomBridgeClient idle stop).
+            String worldSpec = System.getProperty("phantom.world", "");
+            if (!runtimeOnly && !worldSpec.isEmpty()) {
+                long seed;
+                try { seed = Long.parseLong(worldSpec); }
+                catch (NumberFormatException e) { seed = worldSpec.hashCode() & 0x7FFFFFFFL; }
+                drivePhantomWorld(cl, seed,
+                        System.getProperty("phantom.worldType", "DEFAULT"),
+                        System.getProperty("phantom.worldName", "Phantom Cover"));
+            }
+
+            // MOD-003: -Dphantom.modsEntry=<fqcn> -> after the phantom thread starts, reflectively
+            // load the mod class from the phantom CL and newInstance() it. RUNTIME-001 STEP 1:
+            // SKIPPED when a mod jar was staged for FML discovery (FML now creates the ModContainer
+            // and fires @Mod events itself; a manual instantiation would duplicate it). Kept as a
+            // fallback for non-FML smoke runs (modsDir absent/empty).
+            String modsEntry = System.getProperty("phantom.modsEntry", "");
+            if (!modsEntry.isEmpty() && fmlModsStaged[0]) {
+                LOG.info("phantom.modsEntry: skipped '" + modsEntry + "' (mod staged for FML discovery; FML owns loading)");
+            } else if (!modsEntry.isEmpty() && urls.size() > 0) {
+                Thread modBoot = new Thread(() -> {
+                    Thread.currentThread().setContextClassLoader(cl);
+                    try {
+                        Class<?> modClass = cl.loadClass(modsEntry);
+                        LOG.info("phantom.modsEntry: loaded " + modsEntry + " loader=" + modClass.getClassLoader());
+                        Object inst = modClass.getDeclaredConstructor().newInstance();
+                        LOG.info("phantom.modsEntry: instantiated " + modsEntry + " -> " + inst);
+                    } catch (Throwable t2) {
+                        Throwable c = (t2 instanceof java.lang.reflect.InvocationTargetException && t2.getCause() != null) ? t2.getCause() : t2;
+                        LOG.error("phantom.modsEntry: FAILED load/instantiate " + modsEntry, c);
+                    }
+                }, "phantom-mods-entry");
+                modBoot.setDaemon(true);
+                modBoot.start();
+            }
+
+            // RUNTIME-001 STEP 2/3: in runtimeOnly the phantom headless boot fills the registry
+            // facts; join it (bounded) so the 1.21.1 proxies register from real phantom data before
+            // the Fabric registries freeze. Normal (non-runtimeOnly) runs keep the exact old flow.
+            if (runtimeOnly) {
+                try {
+                    t.join(90000);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+                if (phantomRegistryReady && !phantomRegistryFacts.isEmpty()) {
+                    registerFabricProxies(cl);
+                } else {
+                    LOG.warn("phantom.proxy: no phantom registry facts captured (capture=" + phantomRegistryReady
+                            + " size=" + phantomRegistryFacts.size() + "); 1.21.1 proxies NOT registered");
+                }
+            }
+        } catch (Exception e) {
+            LOG.error("phantom setup failed", e);
+        }
+    }
+
+    /** RUNTIME-001 STEP 2: run the FULL FML 1.7.10 lifecycle headlessly — no Minecraft client, no
+     *  window, no LWJGL2 render, no sound. Mirrors what Minecraft.startGame would drive, minus the
+     *  client-only bits (Analyzed: Loader.loadMods/preinitializeMods/initializeMods/postinitializeMods/
+     *  loadComplete + ForgeModContainer have no client dependencies). SplashProgress is never touched
+     *  (config disables it anyway). After LoadComplete the ExampleMod registrations exist in
+     *  GameData's block/item registries -> capture + log them, then return (thread ends). */
+    private static void headlessFmlBoot(URLClassLoader cl) {
+        try {
+            // RUNTIME-001 R10 FIX: run the Forge-patched VANILLA registry bootstrap FIRST.
+            // Vanilla Minecraft.<init> calls Bootstrap.func_151354_b() before startGame() (which
+            // is where FML beginLoading/loadMods run). We bypass Minecraft.<init>, so without this
+            // FMLCommonHandler.beginLoading -> MinecraftForge.initialize -> OreDictionary.<clinit>
+            // touches Blocks.*/Items.* while Block.blockRegistry is EMPTY -> Blocks fields cache
+            // null (Blocks.air/fire null), BlockFire.func_149843_e NPEs, and every OreDict vanilla
+            // entry logs "invalid registration". The Forge-patched body is idempotent
+            // (field_151355_a guard) and runs: Block.registerBlocks, BlockFire.func_149843_e,
+            // Item.registerItems, StatList.func_151178_a, Bootstrap.func_151353_a (dispenser).
+            try {
+                Class<?> bootstrapCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.init.Bootstrap");
+                bootstrapCl.getMethod("func_151354_b").invoke(null);
+                LOG.info("phantom.runtimeOnly: vanilla registry bootstrap done (Block.registerBlocks + BlockFire + Item.registerItems + StatList + dispenser behaviors) before FML/Forge init");
+            } catch (Throwable bt) {
+                Throwable bc = (bt instanceof java.lang.reflect.InvocationTargetException && bt.getCause() != null)
+                        ? bt.getCause() : bt;
+                throw new RuntimeException("vanilla registry bootstrap (Bootstrap.func_151354_b) failed", bc);
+            }
+            Class<?> commonCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.FMLCommonHandler");
+            Object common = commonCl.getMethod("instance").invoke(null);
+            Class<?> fchCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.client.FMLClientHandler");
+            Object fch = fchCl.getMethod("instance").invoke(null);
+            // beginLoading(IFMLSidedHandler) — FMLClientHandler implements it (headless-safe ctor).
+            Class<?> sidedCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.IFMLSidedHandler");
+            commonCl.getMethod("beginLoading", sidedCl).invoke(common, fch);
+            // Headless gap: LoadController.buildModList -> FMLCommonHandler.addModToResourcePack ->
+            // FMLClientHandler.addModAsResource reads this.resourcePackList (normally set by
+            // beginMinecraftLoading(Minecraft, List, IReloadableResourceManager)). If it NPEs,
+            // buildModList aborts BEFORE it builds LoadController.eventChannels and the @Mod events
+            // can never dispatch. Give it harmless empty collections (resourceManager stays unset —
+            // only used by the client render/resource-reload path we are not running).
+            Field rpl = fchCl.getDeclaredField("resourcePackList");
+            rpl.setAccessible(true);
+            rpl.set(fch, new ArrayList<>());
+            try {
+                Field rpm = fchCl.getDeclaredField("resourcePackMap");
+                rpm.setAccessible(true);
+                rpm.set(fch, new HashMap<>());
+            } catch (Throwable t3) { /* optional field, ignore */ }
+
+            Class<?> loaderCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.Loader");
+            Object loader = loaderCl.getMethod("instance").invoke(null);
+            LOG.info("phantom.runtimeOnly: FMLCommonHandler.beginLoading mapped (headless) — running Loader phases");
+            loaderCl.getMethod("loadMods").invoke(loader);                    // identify + construct (FMLConstructionEvent)
+            // preinitializeMods fires FMLPreInitializationEvent; the mod's preInit registers its
+            // blocks/items FIRST, then its exerciseNbt smoke-test reads the phantom's REGISTRY-
+            // DERIVED vanilla statics (Block.blockRegistry.getObject -> Blocks.air), which the
+            // vanilla registry bootstrap above now populated.
+            Throwable preErr = null;
+            try {
+                loaderCl.getMethod("preinitializeMods").invoke(loader);
+            } catch (Throwable t) {
+                preErr = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null)
+                        ? t.getCause() : t;
+                LOG.warn("phantom.runtimeOnly: FML preinitializeMods ended with a mod error (Construction+preInit had fired; "
+                        + "cause: " + preErr + ") — reading registries regardless");
+            }
+            Throwable initErr = null;
+            if (preErr == null) {
+                // preInit clean: drive Init -> PostInit -> LoadComplete (AVAILABLE). This is the
+                // same Loader.initializeMods() Minecraft startGame calls via FMLClientHandler.
+                // Headless run skips the client render loop (Minecraft.startGame is never run).
+                try {
+                    loaderCl.getMethod("initializeMods").invoke(loader);
+                } catch (Throwable t) {
+                    initErr = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null)
+                            ? t.getCause() : t;
+                    LOG.warn("phantom.runtimeOnly: FML initializeMods ended with an error (Init/PostInit/LoadComplete partially dispatched; "
+                            + "cause: " + initErr + ")");
+                }
+            }
+            String phases = "Construction + PreInitialization dispatched"
+                    + (preErr == null ? " (preInit clean)" : " (preInit mod-err: " + preErr + ")");
+            if (preErr == null) {
+                phases += (initErr == null)
+                        ? "; Init + PostInit + LoadComplete (AVAILABLE) dispatched (headless: no client startGame/render loop)"
+                        : "; initializeMods error: " + initErr;
+            } else {
+                phases += "; Init/PostInit/LoadComplete not reached (mod in error state)";
+            }
+            LOG.info("phantom.runtimeOnly: FML lifecycle headless = " + phases);
+        } catch (Throwable t) {
+            LOG.error("phantom.runtimeOnly: headless FML boot failed", t);
+        } finally {
+            // Capture the mod's registry facts (names + ids) that preInit already registered —
+            // even when a later phase threw, so the report/1.21.1 proxies still get real data.
+            captureExampleModRegistry(cl);
+            LOG.info("phantom.runtimeOnly: headless boot done — no window/render/sound created; thread ends (host client keeps the JVM alive)");
+        }
+    }
+
+    /** Read ExampleMod's MY_BLOCK / MY_CHEST_BLOCK / MY_ITEM from the phantom CL + the vanilla
+     *  Block.blockRegistry / Item.itemsList / GameData registries; store compact facts and log a
+     *  summary (names + ids). Best-effort per field (swallow). */
+    private static void captureExampleModRegistry(URLClassLoader cl) {
+        try {
+            Class<?> exMod = cl.loadClass("com.mtn.example.ExampleMod");
+            capturePhantomObject(cl, exMod, "MY_BLOCK", true);
+            capturePhantomObject(cl, exMod, "MY_CHEST_BLOCK", true);
+            capturePhantomObject(cl, exMod, "MY_ITEM", false);
+            // Direct vanilla-registry evidence for the report: Block.blockRegistry /
+            // Item.itemRegistry (both are GameData's FMLControlledNamespacedRegistry in Forge 1.7.10).
+            try {
+                Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
+                Object br = blockCl.getField("blockRegistry").get(null);
+                Class<?> itemCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item");
+                Object ir = itemCl.getField("itemRegistry").get(null);
+                String[] probes = { "MY_BLOCK", "MY_CHEST_BLOCK" };
+                for (String f : probes) {
+                    Object obj = exMod.getField(f).get(null);
+                    Object bname = br.getClass().getMethod("getNameForObject", Object.class).invoke(br, obj);
+                    Object bid = br.getClass().getMethod("getIDForObject", Object.class).invoke(br, obj);
+                    Object back = br.getClass().getMethod("getObjectById", Integer.TYPE).invoke(br, bid);
+                    LOG.info("phantom.registry: Block.blockRegistry[ " + bname + " ] id=" + bid
+                            + " (blockRegistry contains object " + (obj != null)
+                            + ", getObjectById(id)==field " + (back == obj) + ")");
+                }
+                Object item = exMod.getField("MY_ITEM").get(null);
+                Object iid = itemRegistryId(cl, item);
+                Object iback = ir.getClass().getMethod("getObjectById", Integer.TYPE).invoke(ir, iid);
+                LOG.info("phantom.registry: Item.itemRegistry[" + iid + "] getObjectById(id)==MY_ITEM="
+                        + (iback == item) + " name=" + ir.getClass().getMethod("getNameForObject", Object.class).invoke(ir, item));
+            } catch (Throwable t) {
+                LOG.warn("phantom.registry: direct Block.blockRegistry/Item.itemRegistry probe failed (swallowed): " + t);
+            }
+            phantomRegistryReady = true;
+            LOG.info("phantom.registry: captured " + phantomRegistryFacts.size() + " ExampleMod registry fact(s) from the phantom 1.7.10 side");
+        } catch (Throwable t) {
+            LOG.warn("phantom.registry: ExampleMod registry capture failed (swallowed)", t);
+        }
+    }
+
+    private static Object itemRegistryId(URLClassLoader cl, Object item) throws Exception {
+        Class<?> gd = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.registry.GameData");
+        Object reg = gd.getMethod("getItemRegistry").invoke(null);
+        return reg.getClass().getMethod("getIDForObject", Object.class).invoke(reg, item);
+    }
+
+    private static void capturePhantomObject(URLClassLoader cl, Class<?> exMod, String fieldName, boolean isBlock) {
+        try {
+            Object obj = exMod.getField(fieldName).get(null);
+            if (obj == null) {
+                LOG.warn("phantom.registry: " + fieldName + " static field is null");
+                return;
+            }
+            Class<?> gd = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.registry.GameData");
+            Object reg = gd.getMethod(isBlock ? "getBlockRegistry" : "getItemRegistry").invoke(null);
+            Object getter = reg.getClass().getMethod("getIDForObject", Object.class).invoke(reg, obj);
+            int id = ((Number) getter).intValue();
+            String name = String.valueOf(reg.getClass().getMethod("getNameForObject", Object.class).invoke(reg, obj));
+            String unloc = String.valueOf(obj.getClass().getMethod("getUnlocalizedName").invoke(obj));
+            if (isBlock) {
+                float hardness = fieldFloat(clientSafeHardness(cl, obj), "blockHardness", obj);
+                float resistance = clientSafeExplosionResistance(cl, obj);
+                int light = 0;
+                try { light = ((Number) obj.getClass().getMethod("getLightValue").invoke(obj)).intValue(); } catch (Throwable t2) { }
+                String material = phantomMaterialName(cl, obj);
+                Object[] facts = new Object[]{ true, fieldName, id, name, unloc, hardness, resistance, light, material };
+                synchronized (phantomRegistryFacts) { phantomRegistryFacts.add(facts); }
+                LOG.info("phantom.registry: " + fieldName + " id=" + id + " name=" + name
+                        + " unlocalized=" + unloc + " hardness=" + hardness + " resistance=" + resistance
+                        + " light=" + light + " material=" + material);
+            } else {
+                int maxStack = 0;
+                try { maxStack = ((Number) obj.getClass().getMethod("getItemStackLimit").invoke(obj)).intValue(); } catch (Throwable t2) { }
+                Object[] facts = new Object[]{ false, fieldName, id, name, unloc, maxStack };
+                synchronized (phantomRegistryFacts) { phantomRegistryFacts.add(facts); }
+                LOG.info("phantom.registry: " + fieldName + " id=" + id + " name=" + name
+                        + " unlocalized=" + unloc + " maxStack=" + maxStack);
+            }
+        } catch (Throwable t) {
+            LOG.warn("phantom.registry: " + fieldName + " capture failed (swallowed): " + t);
+        }
+    }
+
+    /** Best effort: getBlockHardness(null,...) on a real world-less block, fall back to the public
+     *  blockHardness field. */
+    private static float clientSafeHardness(URLClassLoader cl, Object obj) {
+        try {
+            Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+            Method m = obj.getClass().getMethod("getBlockHardness", worldCl, Integer.TYPE, Integer.TYPE, Integer.TYPE);
+            return ((Number) m.invoke(obj, (Object) null, 0, 0, 0)).floatValue();
+        } catch (Throwable t) {
+            return Float.NaN;
+        }
+    }
+
+    /** 1.7.10 explosion resistance as 1.21.1 expects it (stone=6.0): Block.getExplosionResistance(null)
+     *  = blockResistance / 5.0F (the raw field is 3x the setResistance arg, so do NOT read the field
+     *  directly — that produced 0.0 when the getter was missing). Falls back to blockResistance/5. */
+    private static float clientSafeExplosionResistance(URLClassLoader cl, Object obj) {
+        try {
+            Class<?> entityCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.Entity");
+            return ((Number) obj.getClass().getMethod("getExplosionResistance", entityCl).invoke(obj, (Object) null)).floatValue();
+        } catch (Throwable t) {
+            float raw = fieldFloat(Float.NaN, "blockResistance", obj);
+            return Float.isNaN(raw) ? 0f : raw / 5.0f;
+        }
+    }
+
+    private static float fieldFloat(float primary, String fieldName, Object obj) {
+        if (!Float.isNaN(primary)) return primary;
+        try {
+            return ((Number) obj.getClass().getField(fieldName).get(obj)).floatValue();
+        } catch (Throwable t) {
+            return 0f;
+        }
+    }
+
+    private static String phantomMaterialName(URLClassLoader cl, Object block) {
+        try {
+            Object mat = block.getClass().getMethod("getMaterial").invoke(block);
+            if (mat == null) return "null";
+            Class<?> matCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.material.Material");
+            for (Field f : matCl.getFields()) {
+                if (java.lang.reflect.Modifier.isStatic(f.getModifiers()) && matCl.isAssignableFrom(f.getType())) {
+                    try { if (f.get(null) == mat) return f.getName(); } catch (IllegalAccessException e) { }
+                }
+            }
+            return mat.getClass().getSimpleName();
+        } catch (Throwable t) {
+            return "(n/a)";
+        }
+    }
+
+    /** RUNTIME-001 STEP 3: read the captured phantom 1.7.10 facts and register proxy Block(s)/
+     *  Item(s) on the 1.21.1 side under a dedicated mtn_example namespace, carrying over basic
+     *  properties (hardness/resistance/light/material color). Textures/models/block-shapes are NOT
+     *  part of this task. */
+    private static void registerFabricProxies(URLClassLoader cl) {
+        synchronized (phantomRegistryFacts) {
+            for (Object[] facts : phantomRegistryFacts) {
+                try {
+                    boolean isBlock = (Boolean) facts[0];
+                    String fieldName = (String) facts[1];
+                    Number id = (Number) facts[2];
+                    String regName = (String) facts[3];
+                    String shortName = sanitizeName(regName);
+                    Identifier pid = Identifier.of("mtn_example", shortName);
+                    if (isBlock) {
+                        float hardness = ((Number) facts[5]).floatValue();
+                        float resistance = ((Number) facts[6]).floatValue();
+                        int light = ((Number) facts[7]).intValue();
+                        String material = (String) facts[8];
+                        MapColor color = fabricMapColor(material);
+                        AbstractBlock.Settings bs = AbstractBlock.Settings.create()
+                                .mapColor(color)
+                                .hardness(hardness)
+                                .resistance(resistance)
+                                .luminance(state -> light);
+                        Block proxy = new Block(bs);
+                        Registry.register(Registries.BLOCK, pid, proxy);
+                        Item proxyItem = new BlockItem(proxy, new Item.Settings());
+                        Registry.register(Registries.ITEM, pid, proxyItem);
+                        ItemGroupEvents.modifyEntriesEvent(ItemGroups.BUILDING_BLOCKS)
+                                .register(content -> content.add(proxyItem));
+                        Block got = Registries.BLOCK.get(pid);
+                        LOG.info("phantom.proxy: registered 1.21.1 block mtn_example:" + shortName
+                                + " <- phantom id=" + id + " regName='"+ regName + "' (from " + fieldName
+                                + "); hardness=" + hardness + " resistance=" + resistance + " light=" + light
+                                + " mapColor=" + color + "; RegLOOKUP=" + (got == proxy ? "SELF" : String.valueOf(got)));
+                    } else {
+                        Item proxy = new Item(new Item.Settings());
+                        Registry.register(Registries.ITEM, pid, proxy);
+                        ItemGroupEvents.modifyEntriesEvent(ItemGroups.INGREDIENTS)
+                                .register(content -> content.add(proxy));
+                        LOG.info("phantom.proxy: registered 1.21.1 item mtn_example:" + shortName
+                                + " <- phantom id=" + id + " regName='"+ regName + "' (from " + fieldName + ")");
+                    }
+                } catch (Throwable t) {
+                    LOG.warn("phantom.proxy: failed to register proxy for " + java.util.Arrays.toString(facts) + " (swallowed) " + t);
+                }
+            }
+        }
+    }
+
+    private static String sanitizeName(String regName) {
+        String s = regName == null ? "unnamed" : regName;
+        int c = s.lastIndexOf(':'); if (c >= 0) s = s.substring(c + 1);
+        int k = s.lastIndexOf('/'); if (k >= 0) s = s.substring(k + 1);
+        return s.replaceAll("[^a-z0-9_.-]", "_").toLowerCase();
+    }
+
+    private static MapColor fabricMapColor(String material) {
+        if (material == null) return MapColor.STONE_GRAY;
+        switch (material.toLowerCase()) {
+            case "cloth": return MapColor.WHITE;
+            case "iron": return MapColor.IRON_GRAY;
+            case "wood": return MapColor.OAK_TAN;
+            case "ground":
+            case "sand": return MapColor.PALE_YELLOW;
+            case "glass": return MapColor.CLEAR;
+            case "water": return MapColor.WATER_BLUE;
+            case "lava": return MapColor.BRIGHT_RED;
+            case "rock": return MapColor.STONE_GRAY;
+            case "grass": return MapColor.GREEN;
+            case "snow": return MapColor.WHITE_GRAY;
+            case "leaves": return MapColor.DARK_GREEN;
+            case "cake": return MapColor.PINK;
+            default: return MapColor.STONE_GRAY;
+        }
+    }
+}

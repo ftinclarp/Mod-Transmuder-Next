@@ -1,0 +1,81 @@
+# MIGRATION-ISSUES — MTN-MIGRATE-001
+
+Consolidation of the research sandboxes (`MTN-phantom-fabric-1.21.1`,
+`MTN-phantom-1.7.10`) into the four target repositories. Each entry records a
+behavioral quirk learned during the migration, its root cause, and its status
+(**FIXED** in this migration, **DEFERRED** = deliberately kept/gap, or
+**DOC = quirk** documented for future work).
+
+Status legend: `FIXED` = resolved and verified during this migration;
+`DOC` = intentional/documented behavior, not a bug; `DEFERRED` = known gap,
+kept deliberately.
+
+## 1. Loom appends `version` to the host jar filename — FIXED
+
+The sandbox produced unversioned `mod-transmuder-next.jar` /
+`mod-transmuder-next-dev.jar`; a fresh Loom build produced
+`mod-transmuder-next-0.1.0.jar`. Fixed with `archiveVersion = ''` on both
+`jar` and `remapJar` in `build.gradle` → host now emits
+`build/devlibs/mod-transmuder-next-dev.jar` and
+`build/libs/mod-transmuder-next.jar`.
+
+## 2. Loom `jar` vs `remapJar` output split — DOC
+
+Loom splits outputs: `./gradlew jar` writes the dev/compile jar to
+`build/devlibs/mod-transmuder-next-dev.jar`; the production (obfuscated-mapped,
+drop-into-`mods/`) jar in `build/libs/` comes from `./gradlew remapJar`.
+Editing sources and running only `jar` leaves `build/libs/` stale, and
+`jar --rerun-tasks` does **not** refresh `build/libs/`. Rebuild with
+`./gradlew jar remapJar` (or `./gradlew build`) to refresh both.
+
+## 3. Transformer jar must stay major-52 bytecode — DOC
+
+`MTN-transformer-1.7.10` must be compiled to **Java 8 bytecode**
+(`sourceCompatibility`/`targetCompatibility = VERSION_1_8`). 1.7.10 FML's
+`ModDiscoverer`/`ASMModParser` (ASM 5.0.3) throw
+`LoaderException: Unable to read a class file correctly` on major 65 and
+silently ignore the jar if it is built for a newer JVM. Verified: major 52.
+
+## 4. Fresh `run/` needs local runtime state — DOC
+
+A fresh Loom `run/` directory stalls the client on
+`AccessibilityOnboardingScreen` (new-account onboarding) and therefore the
+selftest. The discovered fix: `run/options.txt` with `onboardAccessibility:false`
+plus a `run/saves/New World` save. `run/` is gitignored (local-only); see
+RUNNING_SETUP.md "Local run state required".
+
+## 5. `fabric.mod.json` id stays `phantom-fabric` — DOC
+
+The mod id remains `phantom-fabric` (the `phantom`/`fabric` internal prefix is
+kept as the historical project name). Accepted; no rename.
+
+## 6. Host keeps the 1.7.10 FML/Forge bootstrap + proxies — DOC
+
+The Fabric 1.21.1 host (`PhantomBridge`, `PhantomBridgeClient`) still contains
+the 1.7.10-specific FML/Forge bootstrap and the proxy registry bridge. This
+host placement is a documented remaining gap of the re-architecture ("structure
+is law" — the phantom 1.7.10 structure is untouched, transforms only, no
+1.7.10 declaration edits). The host jar is deliberately NOT on the phantom URL
+set (phantom world must never see `net.fabricmc.*`).
+
+## 7. `world.placement[0]` intermittent NoSuchElementException — DOC
+
+A first-post-join `world.placement[0]` NoSuchElementException was observed
+intermittently during migration. Root cause is an unloaded-chunk timing race,
+not a code bug: passes 3/3 consecutively with no code change. As a permanent
+improvement `PhantomSelftest.checkE` now logs the exception stack trace after
+the `[FAIL]` line so a recurrence is diagnosable.
+
+## 8. `run-headless.sh` leaves an `Xvfb :99` behind — DOC
+
+`xvfb-run -a` allocates a private display, but an `Xvfb` process is left behind
+after the client exits (the wrapper is killed first). Kill by explicit pid
+(`pgrep -f Xvfb`) after each run; never `pkill` a bare pattern.
+
+## 9. `gradle.properties` machine-specific Java path — FIXED
+
+The migration build pinned `org.gradle.java.home=/usr/lib/jvm/java-21-openjdk`
+(a host-specific absolute path). Removed before committing so the repo builds
+on any machine; the requirement is just a JDK 21 (`export JAVA_HOME=...`),
+documented in RUNNING_SETUP.md. Kept `org.gradle.jvmargs=-Xmx2G` and
+`org.gradle.parallel=true`.
