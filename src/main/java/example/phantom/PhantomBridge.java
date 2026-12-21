@@ -43,6 +43,10 @@ public class PhantomBridge implements ModInitializer {
      *  (filled by the headless runtimeOnly boot, read by the Fabric proxy registration). */
     private static final List<Object[]> phantomRegistryFacts = new ArrayList<>();
     private static volatile boolean phantomRegistryReady = false;
+    /** Seconds to wait for the phantom 1.7.10 side to reach FML LoadComplete + registry capture
+     *  before registering 1.21.1 proxies. Bounded so a slow/failed phantom boot never blocks the
+     *  Fabric client startup indefinitely. */
+    private static final int CAPTURE_WAIT_SECONDS = 60;
     /** MTN-WORKING-COVERAGE-002 GOAL 3: the phantom loader, exposed so the 1.21.1 host can drive the
      *  phantom client into a real integrated world and cleanly stop+save it. Set after creation. */
     static volatile URLClassLoader phantomCL;
@@ -1286,25 +1290,43 @@ public class PhantomBridge implements ModInitializer {
                 modBoot.start();
             }
 
-            // RUNTIME-001 STEP 2/3: in runtimeOnly the phantom headless boot fills the registry
-            // facts; join it (bounded) so the 1.21.1 proxies register from real phantom data before
-            // the Fabric registries freeze. Normal (non-runtimeOnly) runs keep the exact old flow.
-            if (runtimeOnly) {
-                try {
-                    t.join(90000);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                }
-                if (phantomRegistryReady && !phantomRegistryFacts.isEmpty()) {
-                    registerFabricProxies(cl);
-                } else {
-                    LOG.warn("phantom.proxy: no phantom registry facts captured (capture=" + phantomRegistryReady
-                            + " size=" + phantomRegistryFacts.size() + "); 1.21.1 proxies NOT registered");
-                }
+            // RUNTIME-001 STEP 2/3: wait (bounded) for the phantom 1.7.10 side to reach FML
+            // LoadComplete and capture its registry facts, then register the 1.21.1 proxies from
+            // real phantom data BEFORE the Fabric BuiltInRegistries freeze. Runs in both
+            // runtimeOnly and normal client mode. The phantom thread is independent (separate
+            // classloader), so waiting here does not deadlock; if capture does not complete in
+            // time we log a clear error and degrade gracefully (proxies absent) rather than
+            // blocking the client forever. Normal mode previously never registered proxies,
+            // which is why /give for mtn_example:* did not resolve outside runtimeOnly.
+            boolean captured = waitForPhantomCapture(t);
+            if (captured && !phantomRegistryFacts.isEmpty()) {
+                registerFabricProxies(cl);
+            } else {
+                LOG.error("phantom.proxy: phantom registry capture not ready within "
+                        + CAPTURE_WAIT_SECONDS + "s (ready=" + phantomRegistryReady
+                        + " size=" + phantomRegistryFacts.size()
+                        + "); 1.21.1 proxies NOT registered. /give for mtn_example:* will not resolve.");
             }
         } catch (Exception e) {
             LOG.error("phantom setup failed", e);
         }
+    }
+
+    /** Wait (bounded) for {@link #phantomRegistryReady} to become true, i.e. for the phantom
+     *  1.7.10 side to reach FML LoadComplete and capture its registry facts. Returns true once
+     *  capture is ready, false on timeout/interruption. The watched thread is independent
+     *  (separate classloader), so waiting never deadlocks the Fabric client startup. */
+    private static boolean waitForPhantomCapture(Thread phantomThread) {
+        long deadline = System.currentTimeMillis() + (long) CAPTURE_WAIT_SECONDS * 1000L;
+        while (!phantomRegistryReady && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(100L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return phantomRegistryReady;
     }
 
     /** MTN-FABRIC-001: ids of the 1.7.10 library mods (the order matches LICENSE: layer first,
