@@ -148,3 +148,24 @@ Measurement note: the JaCoCo XML root LINE totals (70,975) differ from the CSV c
 (90,170) because class rows include nested/anonymous duplicates and classes without root
 counters; the report root counters are authoritative and were used for the headline numbers.
 This is a measurement artifact, not reconciled further.
+
+## 13. Direct-drive DEFAULT worldgen race (BiomeGenBase null) — FLAKY (MTN-COVERAGE-006)
+
+The directly-driven 1.7.10 IntegratedServer occasionally crashes during `initialWorldChunkLoad` /
+`ChunkProviderGenerate.replaceBlocksForBiome` with
+`NullPointerException: ... BiomeGenBase.genTerrainBlocks ... because "biomegenbase" is null`.
+Observed once under glue instrumentation (DEFAULT worldType) while the same run under layer
+instrumentation passed repeatedly; it is a timing-dependent race in the async chunk spawn of the
+host-driven world, not caused by the GUI code. Workaround: run the GUI family scenario with
+`-Dphantom.worldType=FLAT` (superflat uses a different provider, deterministic). The family driver
+is world-type-agnostic, so coverage of the GUI/Container classes is unaffected.
+
+## 14. GuiInventory / crafting-grid player render — BLOCKED (MTN-COVERAGE-006)
+
+GuiInventory (ControllerPlayer + InventoryCrafting 2×2 crafting grid) also calls
+`GuiInventory.drawEntityOnScreen` which renders the stub player model with its skin texture
+(`AbstractClientPlayer.getLocationSkin` reads the player's gameProfile — null on the Unsafe stub),
+i.e. it needs heavy extra stubbing (full skin/model/capabilities plumbing) beyond the minimal
+player stub. Per the "no rabbit-hole" policy it is deliberately NOT opened; the family covers
+GuiFurnace + GuiDispenser + GuiIngameMenu instead. GuiInventory / ContainerPlayer / InventoryCrafting
+remain at 0 covered (documented gap).

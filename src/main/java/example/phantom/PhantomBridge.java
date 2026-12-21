@@ -121,6 +121,12 @@ public class PhantomBridge implements ModInitializer {
     // and the currentScreen-instanceof assertion FAILs (System.exit(1), runClient build FAILS).
     private static final boolean GUI_CHEST_OPEN_ENABLED = true;
     private static final long GUI_CHEST_OPEN_MS = 6000L;   // keep the GUI on screen & rendering ~6 s (>>20 client ticks)
+    // MTN-COVERAGE-006: container/GUI family (GuiFurnace / GuiDispenser / GuiIngameMenu).
+    // BREAK-PROOF: flip GUI_FURNACE_OPEN_ENABLED to false -> GuiFurnace is never opened -> the
+    // gui.fam assertion on it FAILs -> System.exit(1) -> runClient build FAILS.
+    private static final boolean GUI_FURNACE_OPEN_ENABLED = true;
+    private static final boolean GUI_DISPENSER_OPEN_ENABLED = true;
+    private static final boolean GUI_INGAMEMENU_OPEN_ENABLED = true;
     /** MTN-COVERAGE-005: driver/check outcome ("pending" | "pass" | "fail..."). */
     static volatile String guiChestResult = "pending";
     private static final sun.misc.Unsafe PHANTOM_UNSAFE = phantomUnsafe();
@@ -534,7 +540,7 @@ public class PhantomBridge implements ModInitializer {
                         LOG.info("gui.chest.assert: currentScreen=" + (cur == null ? "null" : cur.getClass().getName())
                                 + " instanceof GuiChest=" + isChest + " (after ~" + (GUI_CHEST_OPEN_MS / 1000) + "s client rendering)");
                         if (isChest) {
-                            takePhantomScreenshots(cl, mc);
+                            takePhantomScreenshots(cl, mc, "GuiChestHeadless");
                             guiChestResult = "pass";
                         } else {
                             LOG.error("gui.chest.assert: FAIL — currentScreen is NOT the opened GuiChest (GUI open disabled/broken)");
@@ -557,6 +563,8 @@ public class PhantomBridge implements ModInitializer {
                     System.exit(1);
                 }
                 LOG.info("gui.chest: PASS — GuiChest opened + rendered on the 1.7.10 client thread; result=" + guiChestResult);
+                // MTN-COVERAGE-006: continue with the bounded container/GUI family on the same client.
+                exerciseGuiFamily(cl, world);
             } catch (Throwable t) {
                 LOG.error("gui.chest: driver failed: " + t, t);
                 guiChestResult = "fail-driver:" + t;
@@ -565,10 +573,210 @@ public class PhantomBridge implements ModInitializer {
         }, "phantom-gui-chest").start();
     }
 
+    /** MTN-COVERAGE-006: build + populate the minimal stubbed EntityClientPlayerMP on the caller
+     *  thread, exactly the technique exerciseGuiChest uses (capabilities / dataWatcher id 0+6 /
+     *  inventory / openContainer / worldObj=live WorldServer / posX/Y/Z). Returns {stub, playerInv}. */
+    private static Object[] buildGuiPlayerStub(ClassLoader cl, Object world) throws Exception {
+        Class<?> mcCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.Minecraft");
+        Class<?> entityPlayerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
+        Class<?> entityCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.Entity");
+        Class<?> dwCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.DataWatcher");
+        Class<?> invPlayerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.InventoryPlayer");
+        Class<?> iInvCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.IInventory");
+        Class<?> invBasicCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.InventoryBasic");
+        Class<?> containerChestCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.ContainerChest");
+
+        Object mc = mcCl.getMethod("getMinecraft").invoke(null);
+        Object stub = PHANTOM_UNSAFE.allocateInstance(
+                cl.loadClass("mtn.minecraft_layer.net.minecraft.client.entity.EntityClientPlayerMP"));
+        Object dw = dwCl.getConstructor(entityCl).newInstance(stub);
+        dw.getClass().getMethod("addObject", int.class, Object.class).invoke(dw, 0, (byte) 0);
+        dw.getClass().getMethod("addObject", int.class, Object.class).invoke(dw, 6, 20.0f);
+        findField(entityCl, "dataWatcher").set(stub, dw);
+        entityCl.getField("worldObj").set(stub, world);
+        entityCl.getField("posX").setDouble(stub, 0.0d);
+        entityCl.getField("posY").setDouble(stub, 128.0d);
+        entityCl.getField("posZ").setDouble(stub, 0.0d);
+        Object playerInv = invPlayerCl.getConstructor(entityPlayerCl).newInstance(stub);
+        entityPlayerCl.getField("inventory").set(stub, playerInv);
+        Object chestInv = invBasicCl.getConstructor(String.class, boolean.class, int.class)
+                .newInstance("container.chest", true, 27);
+        findField(mcCl, "thePlayer").set(mc, stub); // public field; findField handles it across visibility
+        entityPlayerCl.getField("openContainer").set(stub,
+                containerChestCl.getConstructor(iInvCl, iInvCl).newInstance(playerInv, chestInv));
+        entityPlayerCl.getField("capabilities").set(stub,
+                cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.PlayerCapabilities")
+                        .getDeclaredConstructor().newInstance());
+        return new Object[] { stub, playerInv };
+    }
+
+    /** Point a TileEntity at the live world (defensive: TileEntity.worldObj is protected and is read by
+     *  a few GUI/Container paths; keeping it non-null matches the stub philosophy — no heavy stubbing). */
+    private static void setTileWorld(Class<?> tileEntityCl, Object tile, Object world) {
+        try {
+            findField(tileEntityCl, "worldObj").set(tile, world);
+        } catch (Throwable t) {
+            LOG.warn("gui.fam: set tile worldObj failed (swallowed): " + t);
+        }
+    }
+
+    /** Open a GUI via the scheduled open task, hold it so the client renders frames, then on the
+     *  client thread assert mc.currentScreen instanceof expectedCl (optional screenshot on pass),
+     *  close it back to the menu, and return "pass" | "fail:..." for the host-side gate. */
+    private static String openAndAssertGui(ClassLoader cl, Object mc, Method schedule, Method display,
+            Field fCurrentScreen, Class<?> expectedCl, Runnable openTask, long holdMs, Runnable onPass) {
+        try {
+            schedule.invoke(mc, openTask);
+        } catch (Throwable t) {
+            return "fail-schedule:" + t;
+        }
+        try {
+            Thread.sleep(holdMs);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "fail-interrupted";
+        }
+        final String[] result = { "pending" };
+        Runnable check = () -> {
+            try {
+                Object cur = fCurrentScreen.get(mc);
+                boolean ok = cur != null && expectedCl.isInstance(cur);
+                LOG.info("gui.fam.assert: expected=" + expectedCl.getSimpleName() + " ok=" + ok
+                        + " currentScreen=" + (cur == null ? "null" : cur.getClass().getName()));
+                if (ok) {
+                    if (onPass != null) {
+                        try { onPass.run(); } catch (Throwable t2) { LOG.warn("gui.fam.onPass: " + t2); }
+                    }
+                    result[0] = "pass";
+                } else {
+                    LOG.error("gui.fam.assert: FAIL — currentScreen is not " + expectedCl.getSimpleName());
+                    result[0] = "fail-open:" + expectedCl.getSimpleName();
+                }
+            } catch (Throwable t) {
+                LOG.error("gui.fam.assert: check threw " + t);
+                result[0] = "fail-check:" + t;
+            } finally {
+                try { display.invoke(mc, (Object) null); } catch (Throwable t3) { LOG.warn("gui.fam.close: " + t3); }
+            }
+        };
+        try {
+            schedule.invoke(mc, check);
+        } catch (Throwable t) {
+            return "fail-checksched:" + t;
+        }
+        long deadline = System.currentTimeMillis() + 10_000L;
+        while (System.currentTimeMillis() < deadline && "pending".equals(result[0])) {
+            try { Thread.sleep(100L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+        }
+        return result[0];
+    }
+
+    /** MTN-COVERAGE-006: bounded headless sequence that opens more 1.7.10 container/GUI screens on the
+     *  client thread using the same stubbed-player technique (no structure edits; host-side reflection
+     *  only). Opened in order: GuiFurnace, GuiDispenser, GuiIngameMenu — each held on screen ~2 s
+     *  (>>20 client ticks), asserted via mc.currentScreen instanceof the relocated GUI class, then
+     *  closed back to the menu. Any assertion failure fails the build (System.exit(1)). GuiInventory is
+     *  deliberately NOT included: it needs the crafting grid (ContainerPlayer/InventoryCrafting) plus an
+     *  on-screen player-model skin render, i.e. heavy extra stubbing — recorded in reports/MIGRATION-ISSUES.md. */
+    private static void exerciseGuiFamily(ClassLoader cl, Object world) {
+        new Thread(() -> {
+            Thread.currentThread().setContextClassLoader(cl);
+            try {
+                Class<?> mcCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.Minecraft");
+                Object mc = mcCl.getMethod("getMinecraft").invoke(null);
+                if (mc == null) { LOG.warn("gui.fam: no 1.7.10 client; skipped"); return; }
+                Class<?> guiScreenCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.gui.GuiScreen");
+                Class<?> invPlayerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.InventoryPlayer");
+                Class<?> tileEntityCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.tileentity.TileEntity");
+                Class<?> tileFurnaceCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.tileentity.TileEntityFurnace");
+                Class<?> tileDispenserCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.tileentity.TileEntityDispenser");
+                Class<?> guiFurnaceCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.gui.inventory.GuiFurnace");
+                Class<?> guiDispenserCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.gui.inventory.GuiDispenser");
+                Class<?> guiIngameMenuCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.gui.GuiIngameMenu");
+                Method schedule = mcCl.getMethod("func_152344_a", Runnable.class);
+                Method display = mcCl.getMethod("displayGuiScreen", guiScreenCl);
+                Field fCurrentScreen = mcCl.getField("currentScreen");
+
+                // fresh player stub on the client thread (GuiContainer GUIs need mc.thePlayer)
+                final Object[][] ctx = new Object[1][];
+                schedule.invoke(mc, (Runnable) () -> {
+                    try {
+                        ctx[0] = buildGuiPlayerStub(cl, world);
+                    } catch (Throwable t) {
+                        LOG.error("gui.fam: buildGuiPlayerStub failed: " + t);
+                    }
+                });
+                long deadline = System.currentTimeMillis() + 10_000L;
+                while (System.currentTimeMillis() < deadline && ctx[0] == null) Thread.sleep(100L);
+                if (ctx[0] == null) { LOG.error("gui.fam: stub prepare timed out -> FAIL"); System.exit(1); return; }
+                Object playerInv = ctx[0][1];
+
+                Object furnace = tileFurnaceCl.getDeclaredConstructor().newInstance();
+                setTileWorld(tileEntityCl, furnace, world);
+                final Object tileFurnace = furnace;
+                Runnable openFurnace = () -> {
+                    try {
+                        if (GUI_FURNACE_OPEN_ENABLED) {
+                            Object gui = guiFurnaceCl
+                                    .getConstructor(invPlayerCl, tileFurnaceCl).newInstance(playerInv, tileFurnace);
+                            display.invoke(mc, gui);
+                            LOG.info("gui.fam: GuiFurnace opened on 1.7.10 client thread");
+                        } else {
+                            LOG.error("gui.fam: BREAK-PROOF GATE OFF — GuiFurnace open skipped (assertion must FAIL)");
+                        }
+                    } catch (Throwable t) { LOG.error("gui.fam: open GuiFurnace failed: " + t); }
+                };
+
+                Object dispenser = tileDispenserCl.getDeclaredConstructor().newInstance();
+                setTileWorld(tileEntityCl, dispenser, world);
+                final Object tileDispenser = dispenser;
+                Runnable openDispenser = () -> {
+                    try {
+                        if (GUI_DISPENSER_OPEN_ENABLED) {
+                            Object gui = guiDispenserCl
+                                    .getConstructor(invPlayerCl, tileDispenserCl).newInstance(playerInv, tileDispenser);
+                            display.invoke(mc, gui);
+                        } else {
+                            LOG.error("gui.fam: BREAK-PROOF GATE OFF — GuiDispenser open skipped");
+                        }
+                    } catch (Throwable t) { LOG.error("gui.fam: open GuiDispenser failed: " + t); }
+                };
+
+                Runnable openMenu = () -> {
+                    try {
+                        if (GUI_INGAMEMENU_OPEN_ENABLED) {
+                            Object gui = guiIngameMenuCl.getDeclaredConstructor().newInstance();
+                            display.invoke(mc, gui);
+                        } else {
+                            LOG.error("gui.fam: BREAK-PROOF GATE OFF — GuiIngameMenu open skipped");
+                        }
+                    } catch (Throwable t) { LOG.error("gui.fam: open GuiIngameMenu failed: " + t); }
+                };
+
+                String rFurnace = openAndAssertGui(cl, mc, schedule, display, fCurrentScreen, guiFurnaceCl,
+                        openFurnace, 2000L, () -> takePhantomScreenshots(cl, mc, "GuiFurnaceHeadless"));
+                String rDispenser = openAndAssertGui(cl, mc, schedule, display, fCurrentScreen, guiDispenserCl,
+                        openDispenser, 2000L, null);
+                String rMenu = openAndAssertGui(cl, mc, schedule, display, fCurrentScreen, guiIngameMenuCl,
+                        openMenu, 1500L, null);
+                LOG.info("gui.fam: sequence results furnace=" + rFurnace + " dispenser=" + rDispenser + " menu=" + rMenu);
+                if (!"pass".equals(rFurnace) || !"pass".equals(rDispenser) || !"pass".equals(rMenu)) {
+                    LOG.error("gui.fam: overall FAIL (furnace=" + rFurnace + ", dispenser=" + rDispenser
+                            + ", menu=" + rMenu + ") -> System.exit(1) (runClient build FAILS; BREAK-PROOF)");
+                    System.exit(1);
+                }
+                LOG.info("gui.fam: PASS — GuiFurnace + GuiDispenser + GuiIngameMenu opened + asserted on the 1.7.10 client thread");
+            } catch (Throwable t) {
+                LOG.error("gui.fam: driver failed: " + t, t);
+                try { System.exit(1); } catch (Throwable ignore) { }
+            }
+        }, "gui-family").start();
+    }
+
     /** 1.7.10 ScreenShotHelper.saveScreenshot(File, String, int, int, Framebuffer) — the GUI lives on
      *  the phantom LWJGL2 framebuffer, so it must be captured with the 1.7.10 helper on the client
      *  thread, not the 1.21.1 ScreenshotRecorder. Writes <gamedir>/screenshots/GuiChestHeadless_<ts>.png. */
-    private static void takePhantomScreenshots(ClassLoader cl, Object mc) {
+    private static void takePhantomScreenshots(ClassLoader cl, Object mc, String name) {
         try {
             Class<?> sshCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.util.ScreenShotHelper");
             Method snap = null;
@@ -576,15 +784,15 @@ public class PhantomBridge implements ModInitializer {
                 Class<?>[] ps = cand.getParameterTypes();
                 if ("saveScreenshot".equals(cand.getName()) && ps.length == 5 && ps[1] == String.class) { snap = cand; break; }
             }
-            if (snap == null) { LOG.warn("gui.chest.screenshot: saveScreenshot(File,String,int,int,Framebuffer) not found"); return; }
+            if (snap == null) { LOG.warn("gui.screenshot: saveScreenshot(File,String,int,int,Framebuffer) not found"); return; }
             Object fbuf = mc.getClass().getMethod("getFramebuffer").invoke(mc);
             int w = ((Number) mc.getClass().getField("displayWidth").get(mc)).intValue();
             int h = ((Number) mc.getClass().getField("displayHeight").get(mc)).intValue();
             String gamedir = System.getProperty("phantom.gamedir", "run");
-            Object chat = snap.invoke(null, new File(gamedir), "GuiChestHeadless", w, h, fbuf);
-            LOG.info("gui.chest.screenshot: ScreenShotHelper.saveScreenshot(" + gamedir + ", GuiChestHeadless, " + w + "x" + h + ") -> " + chat);
+            Object chat = snap.invoke(null, new File(gamedir), name, w, h, fbuf);
+            LOG.info("gui.screenshot: ScreenShotHelper.saveScreenshot(" + gamedir + ", " + name + ", " + w + "x" + h + ") -> " + chat);
         } catch (Throwable t) {
-            LOG.warn("gui.chest.screenshot: failed (swallowed): " + t);
+            LOG.warn("gui.screenshot: failed (swallowed): " + t);
         }
     }
 

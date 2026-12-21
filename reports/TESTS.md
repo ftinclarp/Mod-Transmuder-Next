@@ -47,6 +47,31 @@ identical) →
 `System.exit(1)` → `BUILD FAILED`; reverted → `instanceof GuiChest=true` → `gui.chest: PASS` →
 `BUILD SUCCESSFUL`.
 
+### Container/GUI family (new, MTN-COVERAGE-006)
+
+After the GuiChest open, `exerciseGuiFamily` opens GuiFurnace → GuiDispenser → GuiIngameMenu in a
+bounded sequence on the 1.7.10 client thread (same stubbed-player path, reusing
+`buildGuiPlayerStub`). Each GUI is asserted as `mc.currentScreen instanceof` the relocated class
+after ~2 s of client rendering, then closed back to the menu; the build fails if ANY family GUI
+assertion fails.
+
+| # | assertion | real behaviour checked |
+|---|---|---|
+| a | `GuiFurnace` (real `TileEntityFurnace` + the stub `InventoryPlayer`) asserts as current screen | GuiContainer/ContainerFurnace construction + GuiFurnace ctor/draw layers + slots over a live furnace TE |
+| b | `GuiDispenser` (real `TileEntityDispenser`) asserts as current screen | GuiContainer/ContainerDispenser + GuiDispenser ctor/draw with a live dispenser TE |
+| c | `GuiIngameMenu` (no container) asserts as current screen | plain GuiScreen path (buttons, pause menu) with no player deref |
+| d | all three appear in the merged coverage report | GuiFurnace/GuiDispenser/GuiIngameMenu + ContainerFurnace/ContainerDispenser methods actually ran |
+
+BREAK proof (GuiFurnace): `GUI_FURNACE_OPEN_ENABLED=false` (skip GuiFurnace open, everything else
+identical) →
+`gui.fam.assert: expected=GuiFurnace ok=false currentScreen=…GuiChest` + `overall FAIL
+(furnace=fail-open:GuiFurnace, dispenser=pass, menu=pass)` → `System.exit(1)` → `BUILD FAILED`;
+reverted → `gui.fam: sequence results furnace=pass dispenser=pass menu=pass` → `gui.fam: PASS` →
+`BUILD SUCCESSFUL`.
+
+Excluded: GuiInventory (crafting-grid ContainerPlayer/InventoryCrafting + on-screen player-model
+skin render need heavy extra stubbing) — see MIGRATION-ISSUES #14.
+
 ## Layer coverage tooling
 
 `tools/jacoco/coverage_report.sh` (layer, from loader dump) and `tools/jacoco/glue_report.sh`

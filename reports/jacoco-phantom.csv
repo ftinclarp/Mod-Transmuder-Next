@@ -107,7 +107,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.biome
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.biome,BiomeGenBase.TempCategory,0,44,0,0,0,5,0,1,0,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.biome,BiomeEndDecorator,73,9,6,0,11,3,4,1,1,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.biome,BiomeGenSavanna,59,68,4,0,11,12,4,3,2,3
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.biome,WorldChunkManagerHell,119,9,14,0,18,4,14,1,7,1
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.biome,WorldChunkManagerHell,62,66,12,2,10,12,10,5,3,5
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.biome,BiomeGenBeach,0,29,0,0,0,9,0,1,0,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.biome,BiomeCache,0,155,2,10,0,30,2,10,0,6
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.biome,BiomeGenBase.FlowerEntry,0,10,0,0,0,4,0,1,0,1
@@ -199,7 +199,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.brew
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.brewing,PotionBrewEvent.Pre,4,0,0,0,2,0,1,0,1,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.brewing,PotionBrewedEvent,7,0,0,0,3,0,1,0,1,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.brewing,PotionBrewEvent.Post,4,0,0,0,2,0,1,0,1,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.server,MinecraftServer,1129,1094,129,69,260,276,141,75,58,59
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.server,MinecraftServer,1116,1107,127,71,256,280,139,77,58,59
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.server,MinecraftServer.new Callable() {...},5,13,1,1,0,2,1,2,0,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.server,MinecraftServer.new Thread() {...},0,11,0,0,0,3,0,2,0,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.server,MinecraftServer.new Callable() {...},0,30,0,0,0,2,0,2,0,2
@@ -302,6 +302,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.pathfinding
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.pathfinding,PathNavigate,184,760,35,85,29,131,33,55,9,19
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.pathfinding,PathFinder,119,723,31,101,17,122,25,52,1,10
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.pathfinding,PathEntity,93,97,17,5,14,17,13,11,4,9
+phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.common.registry,VillagerRegistry,196,30,21,1,36,10,22,4,11,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.common.registry,EntityRegistry,461,82,40,8,94,22,32,8,11,5
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.common.registry,GameRegistry.new Comparator() {...},12,3,0,0,1,1,1,1,1,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.common.registry,IncompatibleSubstitutionException,23,0,0,0,2,0,1,0,1,0
@@ -373,7 +374,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client,Mine
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client,Minecraft.new Callable() {...},6,6,0,0,1,1,1,1,1,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client,ClientBrandRetriever,3,3,0,0,1,1,1,1,1,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client,LoadingScreenRenderer,153,330,14,12,31,74,14,6,2,5
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client,Minecraft,3307,2748,571,109,662,611,366,65,37,53
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client,Minecraft,3296,2759,569,111,660,613,364,67,36,54
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client,Minecraft.new Callable() {...},6,24,3,1,0,3,2,2,0,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client,Minecraft.new Callable() {...},0,24,0,0,0,2,0,2,0,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client,Minecraft.new Callable() {...},0,8,0,0,0,2,0,2,0,2
@@ -493,13 +494,16 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,C
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,NoiseGeneratorOctaves,0,153,0,8,0,26,0,7,0,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,NoiseGeneratorPerlin,6,136,2,10,0,23,2,8,0,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,MapGenCaves,21,929,13,119,1,129,12,62,0,8
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,FlatGeneratorInfo,440,144,66,10,82,32,39,10,2,9
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,MapGenCavesHell,761,3,100,0,99,1,53,1,3,1
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,ChunkProviderServer,224,492,36,54,42,113,38,30,6,17
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,ChunkProviderServer,224,492,35,55,42,113,37,31,6,17
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,NoiseGeneratorImproved,7,1071,1,29,2,95,2,20,1,6
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,MapGenRavine,34,805,25,93,6,115,24,42,0,7
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,MapGenBase,1,80,0,4,1,15,1,4,1,2
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,FlatLayerInfo,46,28,4,0,9,11,4,6,2,6
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,ChunkProviderGenerate,94,1704,28,78,15,239,32,38,9,8
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,NoiseGenerator,0,3,0,0,0,1,0,1,0,1
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,ChunkProviderFlat,245,408,34,36,30,71,33,16,9,5
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen,ChunkProviderHell,1750,191,138,0,256,28,85,2,16,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.projectile,EntityFishHook,2199,0,122,0,288,0,77,0,16,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.projectile,EntityFireball,943,0,62,0,148,0,46,0,15,0
@@ -520,7 +524,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.client.eve
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.client.event.sound,PlaySoundSourceEvent,44,0,0,0,12,0,2,0,2,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.client.event.sound,SoundSetupEvent,0,7,0,0,0,3,0,1,0,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.chunk,Chunk.new Callable() {...},23,0,0,0,2,0,2,0,2,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.chunk,Chunk,1476,2348,282,282,238,411,190,149,11,46
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.chunk,Chunk,1427,2397,268,296,230,419,180,159,11,46
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.chunk,EmptyChunk,91,6,4,0,29,2,31,1,29,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.chunk,NibbleArray,0,125,0,4,0,23,0,6,0,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.common.discovery.asm,ASMModParser.AnnotationType,0,44,0,0,0,2,0,1,0,1
@@ -606,6 +610,8 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.network,Net
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.network,ServerStatusResponse,13,18,0,0,5,9,4,5,4,5
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.network,Packet,65,6,4,0,17,2,8,2,6,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.network,PacketBuffer,1049,0,34,0,209,0,172,0,155,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui.achievement,GuiStats,650,0,24,0,81,0,50,0,38,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui.achievement,GuiAchievements,1752,0,158,0,299,0,90,0,11,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui.achievement,GuiAchievement,302,28,19,1,67,9,13,4,3,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.resources.data,AnimationFrame,4,24,1,1,1,8,2,4,1,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.resources.data,FontMetadataSectionSerializer,220,5,12,0,38,2,8,2,2,2
@@ -708,10 +714,13 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.f
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.feature,WorldGenSwamp,517,4,94,0,63,2,49,1,2,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.feature,WorldGenShrub,141,0,22,0,23,0,13,0,2,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.inventory,ContainerPlayer,389,0,64,0,66,0,39,0,7,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.inventory,ContainerFurnace,250,97,52,6,54,11,31,4,5,1
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.inventory,ContainerDispenser,67,101,14,10,18,11,9,6,2,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.inventory,InventoryCrafting,120,27,14,0,32,9,20,2,13,2
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.inventory,ContainerChest,77,121,12,10,19,14,10,6,4,1
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.inventory,Container,1384,109,346,7,276,25,201,7,26,5
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.inventory,InventoryBasic,144,38,20,2,37,12,22,6,11,6
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.inventory,ContainerChest,70,128,12,10,16,17,9,7,3,2
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.inventory,Container,1377,116,345,8,273,28,200,8,25,6
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.inventory,InventoryBasic,143,39,20,2,36,13,21,7,10,7
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.inventory,SlotFurnace,158,10,18,0,32,3,14,1,5,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.inventory,Slot,95,27,16,0,28,9,25,3,17,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.village,VillageSiege,374,47,50,8,64,17,30,4,2,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.village,VillageCollection,542,96,87,7,120,31,57,7,11,6
@@ -919,7 +928,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,Block
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockGlowstone,23,8,0,0,4,3,4,1,4,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockCrops,379,74,58,2,60,14,44,4,15,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockBookshelf,18,8,4,0,4,3,5,1,3,1
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockStairs,1225,149,162,0,217,13,112,5,31,5
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockStairs,1200,174,162,0,212,18,110,7,29,7
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockTripWireHook,1056,16,188,0,154,6,112,3,18,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockBeacon,46,20,6,0,10,8,7,4,4,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockRedstoneRepeater,202,45,16,0,44,5,21,3,10,3
@@ -930,7 +939,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,Block
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockBreakable,58,19,12,0,8,7,7,3,1,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockHay,3,35,0,0,1,6,1,2,1,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockButton,981,18,146,0,140,7,95,3,22,3
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockLog,118,18,10,0,16,6,12,2,7,2
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockLog,41,95,2,8,7,15,8,6,6,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,Block.new ThreadLocal() {...},4,6,0,0,1,1,1,1,1,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockCocoa,464,43,31,2,73,9,37,5,20,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockRailBase,144,197,29,21,24,49,30,19,7,17
@@ -959,7 +968,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,Block
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockEndPortalFrame,124,48,10,0,26,8,14,4,9,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockRedstoneComparator,592,9,78,0,84,4,62,2,23,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockObsidian,7,3,0,0,3,1,3,1,3,1
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockDoor,878,93,166,0,135,14,104,4,21,4
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockDoor,810,161,155,11,122,27,101,7,19,6
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockLeavesBase,24,7,4,0,4,3,4,1,2,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockRedstoneWire,1392,89,204,0,180,13,122,4,20,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.block,BlockSilverfish,240,41,42,0,51,6,38,3,10,3
@@ -1101,7 +1110,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.item.crafti
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.item.crafting,CraftingManager,124,4120,26,24,26,183,15,17,1,6
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.item.crafting,RecipesDyes,0,862,0,4,0,36,0,4,0,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiMainMenu,501,1280,68,38,80,211,50,19,7,9
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiIngameMenu,350,0,18,0,42,0,17,0,5,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiIngameMenu,93,257,16,2,19,23,13,4,1,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiOptions,654,0,40,0,69,0,25,0,5,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiMerchant,548,0,36,0,94,0,28,0,10,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiCommandBlock,436,0,20,0,65,0,19,0,9,0
@@ -1113,6 +1122,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiHopper,111,0,4,0,16,0,6,0,4,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiStreamIndicator,301,36,12,2,48,12,10,4,3,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiIngame,3197,94,232,4,520,24,128,6,11,5
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiShareToLan,320,0,18,0,42,0,14,0,5,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiChat,1014,0,120,0,209,0,78,0,18,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiScreenWorking,87,0,2,0,23,0,8,0,7,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,Gui,422,306,8,0,66,45,10,6,6,6
@@ -1120,6 +1130,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiScreen,732,197,81,9,125,44,61,12,17,11
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiLanguage,206,0,10,0,33,0,14,0,8,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiEnchantment,825,0,58,0,124,0,36,0,7,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,IProgressMeter,32,0,0,0,1,0,1,0,1,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiYesNo,184,0,8,0,37,0,11,0,7,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiGameOver,337,0,21,0,51,0,19,0,8,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiSelectWorld,622,0,32,0,105,0,39,0,23,0
@@ -1129,7 +1140,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiMemoryErrorScreen,282,0,4,0,23,0,7,0,5,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,ServerListEntryNormal,636,0,70,0,100,0,44,0,9,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiWinGame,710,0,30,0,111,0,24,0,9,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiButton,82,184,23,9,13,38,22,7,7,6
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiButton,76,190,21,11,11,40,20,9,7,6
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiSleepMP,92,0,10,0,21,0,10,0,5,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui,GuiNewChat,911,34,106,0,182,11,72,3,19,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.common.launcher,FMLTweaker,275,0,28,0,64,0,22,0,8,0
@@ -1155,7 +1166,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.rend
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.renderer.texture,DynamicTexture,0,57,0,0,0,14,0,5,0,5
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.renderer.texture,SimpleTexture,27,43,4,2,7,16,3,3,0,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.renderer.texture,AbstractTexture,0,27,0,4,0,9,0,5,0,3
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.renderer.texture,TextureManager,66,199,4,10,15,53,5,14,1,11
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.renderer.texture,TextureManager,60,205,3,11,14,54,4,15,1,11
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.renderer.texture,TextureClock,64,79,12,8,10,18,10,2,0,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.renderer.texture,TextureCompass,114,94,16,10,15,22,13,3,0,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.renderer.texture,TextureAtlasSprite.new Callable() {...},50,0,6,0,10,0,5,0,2,0
@@ -1210,7 +1221,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.server.mana
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntityBrewingStand,662,0,126,0,125,0,90,0,27,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntityBeacon,715,0,102,0,132,0,80,0,29,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntityMobSpawner.new MobSpawnerBaseLogic() {...},36,22,2,0,5,5,3,5,2,5
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntityFurnace,768,0,148,0,139,0,102,0,28,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntityFurnace,715,53,145,3,130,9,96,6,22,6
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntityFlowerPot,74,0,0,0,22,0,8,0,8,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntitySkull,192,0,22,0,48,0,22,0,11,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntityChest,607,352,98,45,85,73,74,24,11,14
@@ -1226,7 +1237,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntity.new Callable() {...},60,0,2,0,6,0,3,0,2,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntityNote,105,0,16,0,29,0,13,0,5,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntityDaylightDetector,39,0,8,0,7,0,6,0,2,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntityDispenser,333,0,46,0,67,0,41,0,18,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntityDispenser,306,27,44,2,61,6,37,4,14,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntityComparator,28,0,0,0,10,0,5,0,5,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntity,276,262,27,9,40,73,30,17,13,16
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.tileentity,TileEntityCommandBlock,47,0,0,0,13,0,5,0,5,0
@@ -1254,7 +1265,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.item,ItemFi
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.item,ItemRecord,78,32,6,0,14,8,9,3,6,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.item,ItemMonsterPlacer,308,55,51,1,63,11,33,3,7,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.item,ItemGlassBottle,89,8,14,0,18,4,9,2,2,2
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.item,ItemDoor,272,13,42,0,28,5,23,1,2,1
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.item,ItemDoor,97,188,27,15,10,23,22,2,1,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.item,ItemSeeds,79,13,12,0,12,5,10,1,4,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.item,ItemLeaves,18,42,2,2,4,8,5,2,3,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.item,ItemLilyPad,112,5,18,0,21,2,11,1,2,1
@@ -1379,14 +1390,15 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,Moving
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,WeightedRandom.Item,0,6,0,0,0,3,0,1,0,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,MouseHelper,32,3,2,0,11,1,4,1,3,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,Session,77,24,2,2,17,8,7,2,5,2
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,IntHashMap,23,343,7,27,8,73,8,23,1,13
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,IntHashMap,19,347,5,29,7,74,6,25,1,13
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,RegistryNamespaced,26,57,0,2,6,11,4,9,4,8
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,ThreadSafeBoundList,101,18,6,0,18,5,6,1,3,1
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,MathHelper,212,453,34,46,52,55,32,44,14,22
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,MathHelper,201,464,33,47,47,60,31,45,13,23
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,ChatStyle.Serializer,309,3,60,0,49,1,34,1,4,1
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,ScreenShotHelper,99,163,11,9,13,34,10,4,2,2
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,ScreenShotHelper,95,167,9,11,13,34,9,5,2,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,LongHashMap.Entry,67,15,14,0,13,6,12,1,5,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,DamageSource,191,126,10,0,36,30,29,7,24,7
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,Tuple,6,9,0,0,2,4,2,1,2,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,EnumTypeAdapterFactory,60,3,6,0,9,1,6,1,3,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,MinecraftError,0,3,0,0,0,1,0,1,0,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.util,Util.EnumOS,0,54,0,0,0,6,0,1,0,1
@@ -1405,8 +1417,8 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world,Chunk
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world,WorldProviderEnd,107,34,4,0,18,10,10,7,8,7
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world,ColorizerGrass,26,7,0,0,4,3,1,2,1,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world,WorldManager,131,76,13,1,17,15,13,8,6,8
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world,WorldServer,1263,1186,172,100,224,227,128,56,22,26
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world,WorldType,197,136,34,4,32,32,38,12,19,12
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world,WorldServer,1262,1187,171,101,223,228,127,57,22,26
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world,WorldType,171,162,31,7,30,34,35,15,19,12
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world,EnumSkyBlock,0,34,0,0,0,6,0,2,0,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world,NextTickListEntry,47,126,4,16,2,23,5,14,1,8
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world,GameRules.Value,10,22,0,0,4,10,0,4,0,4
@@ -1449,7 +1461,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terr
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,PopulateChunkEvent.Populate,0,12,0,0,0,3,0,1,0,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,ChunkProviderEvent.InitNoiseField,25,0,0,0,9,0,1,0,1,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,BiomeEvent.GetFoliageColor,5,0,0,0,2,0,1,0,1,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,BiomeEvent.GetVillageBlockID,10,0,0,0,4,0,1,0,1,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,BiomeEvent.GetVillageBlockID,0,10,0,0,0,4,0,1,0,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,DeferredBiomeDecorator,12,87,0,0,3,20,1,2,1,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,BiomeEvent.GetWaterColor,5,0,0,0,2,0,1,0,1,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,DecorateBiomeEvent.Pre,0,7,0,0,0,2,0,1,0,1
@@ -1458,7 +1470,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terr
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,OreGenEvent.GenerateMinable,0,13,0,0,0,4,0,1,0,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,PopulateChunkEvent.Pre,0,9,0,0,0,2,0,1,0,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,TerrainGen,27,90,5,3,4,15,6,5,2,5
-phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,BiomeEvent.GetVillageBlockMeta,10,0,0,0,4,0,1,0,1,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,BiomeEvent.GetVillageBlockMeta,0,10,0,0,0,4,0,1,0,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,SaplingGrowTreeEvent,16,0,0,0,6,0,1,0,1,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,BiomeEvent.BiomeColor,10,0,0,0,4,0,1,0,1,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.net.minecraftforge.event.terraingen,InitMapGenEvent,0,12,0,0,0,5,0,1,0,1
@@ -1511,24 +1523,24 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.common.discovery
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.common.discovery,JarDiscoverer,15,187,5,15,4,38,5,7,0,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.common.discovery,ASMDataTable,5,85,0,4,1,19,1,8,1,6
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.common.discovery,ModCandidate,49,103,1,3,12,29,8,9,7,8
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.WoodHut,516,0,20,0,62,0,16,0,6,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.WoodHut,452,64,17,3,50,12,12,4,3,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStrongholdPieces,391,148,62,0,82,16,40,2,9,2
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.House1,754,0,20,0,80,0,15,0,5,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.House2,602,193,22,0,70,1,18,1,7,1
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.House3,918,0,46,0,97,0,27,0,4,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.House1,713,41,17,3,74,6,12,3,3,2
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.House2,553,242,20,2,61,10,15,4,4,4
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.House3,5,913,3,43,2,95,4,23,1,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStrongholdPieces.Corridor,270,0,18,0,43,0,15,0,6,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStrongholdPieces.LeftTurn,142,0,14,0,20,0,12,0,5,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStart,135,180,12,14,27,51,12,16,5,10
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.House4Garden,653,0,18,0,80,0,15,0,6,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.House4Garden,199,454,6,12,26,54,8,7,2,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureNetherBridgePieces.End,193,0,14,0,34,0,13,0,6,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,ComponentScatteredFeaturePieces.JunglePyramid.Stones,13,3,2,0,4,2,2,1,1,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStrongholdPieces.Library,819,48,28,0,96,1,20,1,6,1
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces,707,40,76,0,107,14,47,1,9,1
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces,22,725,13,63,6,115,14,34,1,9
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureComponent.BlockSelector,6,6,0,0,2,3,2,1,2,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,MapGenStructure,388,164,42,12,86,33,27,10,5,5
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,ComponentScatteredFeaturePieces.Feature,192,0,12,0,36,0,11,0,5,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStrongholdPieces.Stones,46,3,8,0,15,2,5,1,1,1
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Church,679,0,18,0,73,0,14,0,5,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Church,638,41,15,3,67,6,11,3,3,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,ComponentScatteredFeaturePieces,3,10,0,0,2,4,1,1,1,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureMineshaftPieces,3,284,0,18,1,29,1,14,1,5
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureNetherBridgePieces.Corridor3,252,0,12,0,32,0,11,0,5,0
@@ -1536,7 +1548,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.s
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureNetherBridgePieces.Corridor2,276,0,14,0,39,0,14,0,7,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureNetherBridgePieces.Corridor5,195,0,8,0,25,0,9,0,5,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureNetherBridgePieces.Corridor,276,0,14,0,39,0,14,0,7,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,MapGenVillage,63,128,7,9,10,23,6,8,2,4
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,MapGenVillage,18,173,3,13,2,31,2,12,0,6
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStrongholdPieces.Stairs2,30,0,2,0,5,0,4,0,3,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,MapGenNetherBridge.Start,65,0,2,0,15,0,3,0,2,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureNetherBridgePieces.Entrance,642,0,18,0,70,0,14,0,5,0
@@ -1544,12 +1556,12 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.s
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStrongholdPieces.new StructureStrongholdPieces.PieceWeight() {...},11,6,4,0,1,1,3,1,1,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,ComponentScatteredFeaturePieces.JunglePyramid,1618,133,22,0,166,3,16,1,5,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStrongholdPieces.RoomCrossing,697,81,24,0,87,1,20,1,7,1
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Well,355,0,18,0,38,0,13,0,4,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Well,206,149,16,2,26,12,10,3,2,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureMineshaftPieces.Room,63,488,10,24,10,55,11,12,2,4
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Torch,150,0,6,0,22,0,7,0,4,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureComponent,893,591,274,90,205,100,155,57,12,16
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Start,63,0,4,0,12,0,5,0,3,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Village,569,0,64,0,93,0,50,0,15,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Torch,119,31,4,2,16,6,4,3,2,2
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureComponent,667,817,216,148,155,150,126,86,7,21
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Start,15,48,2,2,1,11,3,2,1,2
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Village,90,479,33,31,26,67,24,26,2,13
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,MapGenStructureIO,104,73,8,0,22,24,6,5,2,5
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureNetherBridgePieces.NetherStalkRoom,926,0,32,0,95,0,21,0,5,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStrongholdPieces.Prison,250,0,6,0,28,0,8,0,5,0
@@ -1559,17 +1571,18 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.s
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureNetherBridgePieces.PieceWeight,24,22,8,0,2,8,6,2,2,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStrongholdPieces.Stronghold,727,0,27,0,70,0,30,0,10,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStrongholdPieces.Stairs,335,0,10,0,51,0,13,0,8,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureBoundingBox,315,274,9,30,29,38,15,26,8,12
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureBoundingBox,177,412,5,34,24,43,11,30,7,13
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.PieceWeight,1,35,3,5,0,7,3,4,0,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureNetherBridgePieces.Start,85,0,4,0,17,0,6,0,4,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStrongholdPieces.PortalRoom,651,0,46,0,82,0,31,0,7,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Path,401,0,36,0,54,0,28,0,7,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Path,12,389,2,34,4,50,4,24,2,5
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStrongholdPieces.RightTurn,98,0,10,0,13,0,8,0,3,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,ComponentScatteredFeaturePieces.SwampHut,445,0,10,0,54,0,10,0,5,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureNetherBridgePieces.Crossing3,454,0,14,0,50,0,13,0,6,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureNetherBridgePieces.Crossing2,189,0,8,0,25,0,9,0,5,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureNetherBridgePieces.Piece,654,0,57,0,65,0,45,0,12,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Field2,322,0,17,0,44,0,16,0,7,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Field1,462,0,17,0,58,0,16,0,7,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Field2,243,79,11,6,28,16,9,7,3,4
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Field1,359,103,11,6,38,20,9,7,3,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,MapGenMineshaft,32,39,4,4,6,6,3,6,1,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,MapGenStronghold,164,201,23,19,28,37,17,10,3,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStrongholdPieces.PieceWeight,24,12,8,0,2,5,6,1,2,1
@@ -1579,7 +1592,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.s
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,MapGenStructure.new Callable() {...},11,0,0,0,2,0,2,0,2,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,MapGenStructureData,9,38,0,0,3,8,2,4,2,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureMineshaftStart,3,39,0,0,2,7,1,1,1,1
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Road,8,0,0,0,3,0,2,0,2,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Road,3,5,0,0,1,2,1,1,1,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureMineshaftPieces.Stairs,6,228,3,15,3,35,5,14,2,5
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureNetherBridgePieces.Straight,297,0,8,0,33,0,9,0,5,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,ComponentScatteredFeaturePieces.DesertPyramid,1940,114,16,0,188,1,13,1,5,1
@@ -1593,8 +1606,8 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.s
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureNetherBridgePieces,189,173,26,0,30,18,17,2,4,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureNetherBridgePieces.Crossing,332,0,8,0,36,0,9,0,5,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureStrongholdPieces.Straight,244,0,18,0,38,0,16,0,7,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Hall,720,0,22,0,76,0,16,0,5,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,MapGenVillage.Start,141,0,12,0,34,0,11,0,5,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,StructureVillagePieces.Hall,679,41,19,3,70,6,13,3,3,2
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.world.gen.structure,MapGenVillage.Start,13,128,1,11,5,29,3,8,2,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.passive,EntitySheep.new Container() {...},2,6,0,0,1,1,1,1,1,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.passive,EntityMooshroom,153,0,16,0,26,0,13,0,5,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.passive,EntityBat,545,0,54,0,88,0,51,0,24,0
@@ -1604,7 +1617,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.pass
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.passive,EntityPig,194,169,34,2,38,34,31,10,13,10
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.passive,EntityCow,134,110,16,0,22,21,15,6,7,6
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.passive,EntityChicken,190,231,20,18,33,39,24,16,12,9
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.passive,EntityVillager,2444,0,132,0,347,0,110,0,42,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.passive,EntityVillager,1524,920,131,1,244,103,102,8,34,8
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.passive,EntityAnimal,827,59,112,6,129,17,73,8,15,7
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.passive,EntityOcelot,602,0,84,0,117,0,68,0,26,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.passive,EntityAmbientCreature,8,0,0,0,4,0,3,0,3,0
@@ -1612,34 +1625,45 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.pass
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.passive,EntityHorse,3592,0,555,0,687,0,389,0,110,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.passive,EntityTameable,344,0,36,0,77,0,37,0,19,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAINearestAttackableTarget.new IEntitySelector() {...},22,9,6,0,3,1,4,1,1,1
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIAvoidEntity.new IEntitySelector() {...},14,6,4,0,1,1,3,1,1,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAILookIdle,0,88,0,4,0,14,0,7,0,5
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAITarget,272,18,64,0,47,7,38,2,6,2
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAITradePlayer,59,9,14,0,16,4,10,1,3,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAITasks.EntityAITaskEntry,0,12,0,0,0,4,0,1,0,1
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIAvoidEntity,171,31,22,0,23,10,17,1,6,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityMoveHelper,7,164,1,11,2,32,3,9,2,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIControlledByPlayer,507,22,72,2,65,6,44,2,7,2
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIWatchClosest2,0,10,0,0,0,3,0,1,0,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIMate,312,22,33,1,45,7,22,2,5,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIBase,4,14,0,0,2,7,2,6,2,6
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIOpenDoor,56,10,8,0,10,4,8,1,4,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIAttackOnCollide,338,28,54,0,49,10,32,2,5,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIFollowParent,117,15,19,1,26,5,14,2,4,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntitySenses,45,23,6,0,8,8,4,2,1,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAITempt,191,35,18,2,34,10,15,2,5,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAINearestAttackableTarget,56,45,6,0,11,11,5,3,2,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIHurtByTarget,108,11,14,0,15,4,9,1,2,1
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIRestrictOpenDoor,130,6,14,0,17,3,12,1,5,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityJumpHelper,0,19,0,0,0,8,0,3,0,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIMoveThroughVillage,302,20,38,0,40,7,26,1,7,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAISwimming,14,23,4,2,2,6,4,2,1,2
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIPlay,164,12,30,0,32,5,20,1,5,1
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIMoveIndoors,203,15,24,0,21,5,16,1,4,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,RandomPositionGenerator,112,113,10,8,12,26,9,5,2,3
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAILookAtTradePlayer,13,9,2,0,4,3,2,1,1,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAITasks,38,256,7,37,13,58,5,25,1,7
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAINearestAttackableTarget.Sorter,31,6,4,0,6,3,4,1,2,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityLookHelper,57,173,4,10,8,34,4,8,1,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIPanic,47,22,6,2,9,6,6,2,2,2
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIFollowGolem,132,9,20,0,27,4,15,1,5,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIEatGrass,2,197,5,17,0,35,5,13,0,7
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIBreakDoor,196,7,20,0,25,3,15,1,5,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIMoveTowardsRestriction,67,12,6,0,11,5,6,1,3,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIDoorInteract,218,6,22,0,32,3,16,1,5,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIWander,2,72,1,7,0,16,1,7,0,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityMinecartMobSpawner,58,0,0,0,19,0,9,0,9,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIWatchClosest,118,53,9,5,19,12,11,3,5,2
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIWatchClosest,100,71,9,5,12,19,10,4,4,3
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity.ai,EntityAIVillagerMate,224,13,30,0,37,5,22,1,7,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.relauncher,FMLInjectionData,21,92,1,1,4,16,3,3,2,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.relauncher,Side,8,30,3,1,1,4,3,2,1,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.relauncher,ReflectionHelper.UnableToFindClassException,7,0,0,0,3,0,1,0,1,0
@@ -1654,11 +1678,11 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.relauncher,Refle
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.relauncher,FileListHelper,3,12,0,0,2,4,1,2,1,2
 phantom-1.7.10-in-1.21.1-runClient,mtn.forge_layer.cpw.mods.fml.relauncher,ModListHelper,341,5,22,0,67,2,15,1,4,1
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui.inventory,GuiEditSign,318,0,34,0,55,0,24,0,7,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui.inventory,GuiFurnace,152,0,4,0,19,0,6,0,4,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui.inventory,GuiFurnace,48,104,2,2,4,15,2,4,0,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui.inventory,GuiCrafting,82,0,0,0,12,0,4,0,4,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui.inventory,GuiScreenHorseInventory,188,0,8,0,25,0,9,0,5,0
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui.inventory,GuiContainer,1432,315,306,22,254,80,173,11,12,8
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui.inventory,GuiDispenser,104,0,2,0,14,0,5,0,4,0
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui.inventory,GuiContainer,1421,326,305,23,251,83,172,12,11,9
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui.inventory,GuiDispenser,4,100,1,1,0,14,1,4,0,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui.inventory,GuiBeacon,615,0,42,0,94,0,32,0,11,0
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui.inventory,GuiChest,10,138,2,2,0,20,2,4,0,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.client.gui.inventory,GuiBrewingStand,182,0,16,0,36,0,15,0,4,0
@@ -1725,7 +1749,7 @@ phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity,Enti
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity,EntityLivingBase,3389,1281,467,123,597,272,348,68,80,41
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity,SharedMonsterAttributes,105,163,12,8,18,31,10,7,3,4
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity,EntityLiving,1754,505,351,29,341,121,232,33,44,28
-phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity,EntityTracker,369,232,56,38,82,63,46,13,5,7
+phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity,EntityTracker,369,232,55,39,82,63,45,14,5,7
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity,EntityList,242,387,22,6,49,82,20,8,6,7
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity,EntityBodyHelper,0,142,0,10,0,24,0,8,0,3
 phantom-1.7.10-in-1.21.1-runClient,mtn.minecraft_layer.net.minecraft.entity,EntityCreature,771,55,108,4,146,12,74,4,18,4

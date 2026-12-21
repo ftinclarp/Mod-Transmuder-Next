@@ -33,20 +33,20 @@ performs that step (takes `MTN_GLUE_EXEC=<exec-file>`) and prints the glue total
 | set | LINE | METHOD | BRANCH | CLASS |
 |---|---|---|---|---|
 | layer, baseline (c35d807) | 24.0% | 29.1% | 13.1% | 68.9% |
-| layer, now | **29.1%** | **33.7%** | **17.2%** | **70.7%** |
+| layer, now | **30.1%** | **34.4%** | **17.9%** | **72.1%** |
 | glue, baseline (c35d807) | 58.1% | 59.6% | 32.1% | 41.2% |
-| glue, now | **61.7%** | **62.3%** | **34.7%** | **41.2%** |
+| glue, now | **63.5%** | **64.8%** | **35.0%** | **41.2%** |
 
-Layer totals now: 20,940/71,933 lines, 1,226/1,735 classes (117 packages); merged exec = selftest
-run + prior world runs + three world-driven runs against the 1.7.10 client (one that opens the
-GuiChest headlessly, MTN-COVERAGE-005) — 0 "does not match" on both reports. The line/class
-totals grew versus the baseline because the extra runs load the GUI classes (GuiChest,
-GuiContainer, ContainerChest, InventoryBasic, Slot, …) that no earlier scenario loaded. Glue
-totals: 846/1,372 lines, 94/151 methods, 7/17 classes, 0 "does not match" (exec = selftest glue
-run + a superflat world glue run so the new host-side GUI-driver code is measured). (JaCoCo
-class-level XML sums differ slightly from root counters because of nested and anonymous classes;
-the root counters above are authoritative. The XML-root vs CSV line-total difference is a known
-aggregation artifact, noted in MIGRATION-ISSUES #12.)
+Layer totals now: 21,766/72,407 lines, 1,269/1,759 classes (118 packages); merged exec = selftest
+runs + prior world runs + the GUI-family world runs that open GuiChest, GuiFurnace, GuiDispenser
+and GuiIngameMenu headlessly — 0 "does not match" on both reports. The line/class totals grew
+because the GUI scenarios load the container/GUI classes (GuiChest, GuiFurnace, GuiDispenser,
+GuiIngameMenu, ContainerChest/Furnace/Dispenser, Slot, TileEntityFurnace/Dispenser, …). Glue
+totals: 957/1,508 lines, 105/162 methods, 7/17 classes, 0 "does not match" (exec = selftest glue
+run + a superflat world glue run so the new host-side GUI-family driver code is measured).
+(JaCoCo class-level XML sums differ slightly from root counters because of nested and anonymous
+classes; the root counters above are authoritative. The XML-root vs CSV line-total difference is a
+known aggregation artifact, noted in MIGRATION-ISSUES #12.)
 
 ## Spawn/entity area (new deterministic spawn-path scenario)
 
@@ -110,4 +110,39 @@ JAVA_HOME=/usr/lib/jvm/java-21-openjdk timeout 175 scripts/run-headless.sh \
   -Dphantom.gamedir=/tmp/mtn-gui-chest -Dphantom.world=12345 -Dphantom.worldType=DEFAULT \
   -Dphantom.worldName=GuiChestW -Dphantom.worldDriven=true -Dphantom.idle_secs=50 \
   -Dphantom.coverage=true -Dphantom.classDump=$PWD/reports/jacoco-dump
+
+## Container/GUI family (new, MTN-COVERAGE-006)
+
+After the GuiChest open, `exerciseGuiFamily` opens a bounded sequence on the 1.7.10 client thread
+using the same stubbed-player technique (`buildGuiPlayerStub`, shared with GuiChest): each GUI is
+opened via `Minecraft.func_152344_a` → `displayGuiScreen(...)`, held ~1.5–2 s (>>20 client ticks),
+asserted as `mc.currentScreen instanceof` the relocated class, then closed back to the menu.
+Sequence: **GuiFurnace** (real `TileEntityFurnace` + `InventoryPlayer`), **GuiDispenser** (real
+`TileEntityDispenser`), **GuiIngameMenu** (no container). GuiInventory is **not** opened — it pulls
+the crafting grid (ContainerPlayer/InventoryCrafting) and an on-screen player-model skin render,
+i.e. heavy extra stubbing (recorded, see MIGRATION-ISSUES #14).
+
+Per-class before → after (merged report; "—" = class not loaded = 0):
+
+| class | before | after |
+|---|---|---|
+| GuiFurnace | LINE 0/19, METHOD 0/4 | LINE 15/19 (78.9%), METHOD 4/4 (100%), BRANCH 2/4, CLASS 1/1 |
+| GuiDispenser | LINE 0/14, METHOD 0/4 | LINE 14/14 (100%), METHOD 4/4 (100%), BRANCH 1/2, CLASS 1/1 |
+| GuiIngameMenu | LINE 0/42, METHOD 0/5 | LINE 23/42 (54.8%), METHOD 4/5 (80%), BRANCH 2/18, CLASS 1/1 |
+| ContainerFurnace | — | LINE 11/65 (16.9%), METHOD 1/6, CLASS 1/1 |
+| ContainerDispenser | — | LINE 11/29 (37.9%), METHOD 1/3, CLASS 1/1 |
+| TileEntityFurnace | LINE 0/139, METHOD 0/28 | LINE 9/139 (6.5%), METHOD 6/28 (21.4%), CLASS 1/1 |
+| TileEntityDispenser | LINE 0/67, METHOD 0/18 | LINE 6/67 (9.0%), METHOD 4/18 (22.2%), CLASS 1/1 |
+| GuiInventory / ContainerPlayer | LINE 0/63 / 0/66 | unchanged (skipped) |
+
+Also grown: GuiContainer 80→83 lines covered; InventoryBasic 12→13. Screenshot (GuFurnace, 1.7.10
+`ScreenShotHelper`): `reports/GuiFurnace-1.7.10.png`. Repeatable family world run (FLAT used here to
+avoid the pre-existing worldgen race, see MIGRATION-ISSUES #13):
+
+```sh
+JAVA_HOME=/usr/lib/jvm/java-21-openjdk timeout 120 scripts/run-headless.sh \
+  -Dphantom.gamedir=/tmp/mtn-gui-chest -Dphantom.world=12345 -Dphantom.worldType=FLAT \
+  -Dphantom.worldName=GuiChestFamW -Dphantom.worldDriven=true -Dphantom.idle_secs=60 \
+  -Dphantom.coverage=true -Dphantom.classDump=$PWD/reports/jacoco-dump
+```
 ```
