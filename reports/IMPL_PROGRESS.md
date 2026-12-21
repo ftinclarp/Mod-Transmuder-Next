@@ -9,13 +9,20 @@
 
 ## Runtime/test status (2026-12-21)
 - Headless selftest 23/23 PASS; world-driven scenario PASS (entities, 12 commands,
-  tile-entity + NBT round-trip); clean stop/save; no stray processes.
-- Layer coverage LINE 24.0% / METHOD 29.1% / BRANCH 13.1% / CLASS 68.9%;
-  glue LINE 58.1% / METHOD 59.6% / BRANCH 32.1% / CLASS 41.2%.
+  deterministic spawn-path assertions, tile-entity + NBT round-trip); clean stop/save; no stray processes.
+- Layer coverage LINE 28.6% / METHOD 33.9% / BRANCH 16.9% / CLASS 71.0%
+  (baseline 24.0/29.1/13.1/68.9); glue LINE 59.2% / METHOD 60.4% / BRANCH 32.9% / CLASS 41.2%
+  (baseline 58.1/59.6/32.1/41.2).
+- Harness issues fixed: Xvfb pid cleanup in `run-headless.sh` (stale `:99` cleared, pid killed
+  TERM→KILL on exit), isolated auto gamedir per world run, `tools/jacoco/glue_report.sh`
+  (ClassDumpSink taken from the transformer jar).
+- Spawn-path verified deterministically (`spawn.nat: PASS`); natural tick-spawning is deferred
+  (no real player joins, `playerEntities=0` — see MIGRATION-ISSUES #12).
 - Deferred / known gaps (see MIGRATION-ISSUES.md): client render-loop / GUI frame rendering under
-  Xvfb, natural mob population (vs explicit spawns), OpenAL context teardown warning, and the
-  Xvfb process left behind by `run-headless.sh` (kill by pid after each run).
+  Xvfb, natural mob population (vs explicit spawns), OpenAL context teardown warning.
 
 ## Recent work
 - MTN-LAYER-PACK-001/002: self-contained layer jar, staged `vendored/` inputs, no loose runtime jars.
-- MTN-COVERAGE-003: tile-entity + NBT round-trip coverage scenario (this session).
+- MTN-COVERAGE-003: tile-entity + NBT round-trip coverage scenario.
+- MTN-COVERAGE-004: harness stabilization + deterministic spawn-path assertions + coverage refresh
+  (this session).

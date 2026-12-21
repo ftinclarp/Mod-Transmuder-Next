@@ -66,11 +66,14 @@ not a code bug: passes 3/3 consecutively with no code change. As a permanent
 improvement `PhantomSelftest.checkE` now logs the exception stack trace after
 the `[FAIL]` line so a recurrence is diagnosable.
 
-## 8. `run-headless.sh` leaves an `Xvfb :99` behind — DOC
+## 8. `run-headless.sh` leaves an `Xvfb :99` behind — FIXED
 
-`xvfb-run -a` allocates a private display, but an `Xvfb` process is left behind
-after the client exits (the wrapper is killed first). Kill by explicit pid
-(`pgrep -f Xvfb`) after each run; never `pkill` a bare pattern.
+`xvfb-run -a` allocates a private display, but an `Xvfb` process was left behind
+after the client exits (the wrapper is killed first). FIXED in
+`scripts/run-headless.sh`: the script now starts its own `Xvfb :99`, records the
+pid, clears a stale `:99` first, and kills the server TERM→KILL on EXIT/INT/TERM
+(also kills leftover game JVMs). Verified after the coverage runs: no `Xvfb` and
+no game JVM remain (`/tmp/lpcheck.sh` clean).
 
 ## 9. `gradle.properties` machine-specific Java path — FIXED
 
@@ -115,18 +118,33 @@ own (textures/lang/font/texts + assets/{fml,forge}).
 
 ## 11. MTN-COVERAGE-003 — coverage expansion notes (DOC)
 
-- **`run-headless.sh` leaves an `Xvfb :99` behind on some runs** — the wrapper sometimes does not
-  tear the display down on clean exit. After every run: `pgrep -a Xvfb` and kill the stray pid
-  (observed pids this session: 13390, 14773). Never `pkill` a bare pattern.
-- **World coverage runs can hang when reusing the default game dir** — a stale
-  `/tmp/phantom-fabric-run` (worlds from earlier runs) correlated with a render-init hang inside
-  the 1.21.1 client (recovered only by timeout). Use an isolated `-Dphantom.gamedir=/tmp/...`
-  per world run; with that, runs complete in ~15–18 s with clean save/stop.
-- **Glue measurement classfile nuance** — `mtn.core.ClassDumpSink` executes from the transformer
-  jar copy while the rest of `mtn.core.*` runs from the host copy; the glue report needs that one
-  classfile taken from the transformer jar (otherwise one "execution data does not match"). This
-  is a measurement detail, not a runtime defect.
+- **`run-headless.sh` leaves an `Xvfb :99` behind on some runs** — FIXED together with #8 above
+  (own Xvfb pid killed TERM→KILL on exit; stale `:99` cleared; verified pgrep-clean).
+- **World coverage runs can hang when reusing the default game dir** — FIXED: `run-headless.sh`
+  now auto-injects `-Dphantom.gamedir=$(mktemp -d /tmp/mtn-run-XXXXXX)` for `-Dphantom.world=`
+  runs unless the caller passed one, so no stale world state is reused.
+- **Glue measurement classfile nuance** — FIXED: `tools/jacoco/glue_report.sh` builds the classfile
+  set with `mtn/core/ClassDumpSink.class` taken from the transformer jar (its runtime copy; the
+  rest of `mtn.core.*` runs from the host copy), producing **0 "does not match"**. Its totals
+  block was also fixed to read the report root's direct counters (`findall('counter')`) instead
+  of `iter('counter')` (which double-counted class/package/root).
 - **Deferred headless areas** — client render-loop / GUI-frame rendering and natural mob
   population (vs explicit spawns) are not driven headlessly; they stay out of scope for the
   automated coverage runs (bounded-time, no-window policy). OpenAL still prints a benign
   "1 device not closed" on teardown.
+
+## 12. Natural tick-spawning is not drivable headlessly — DEFERRED (MTN-COVERAGE-004)
+
+The vanilla passive-mob tick-spawn routine (`WorldServer.func_73027_m`, player-anchored)
+does not run in the directly-driven headless server: no real player joins, so
+`playerEntities=0`. The DEFAULT world already has ~104–120 worldgen-generated passives
+saturating the peaceful cap; the FLAT world has 0 and still produces no tick spawns.
+Replaced by deterministic spawn-path verification (`spawn.nat: PASS`): the live world is the
+relocated `WorldServer` and `EntityList.stringToClassMapping` contains the vanilla natural
+types (Pig/Cow/Sheep/Chicken) — proven non-tautological by breaking the key to
+`ZzzNoSuchMob123` → `spawn.nat: FAIL`. Natural tick-spawning remains a deferred coverage gap.
+
+Measurement note: the JaCoCo XML root LINE totals (70,975) differ from the CSV class-row sum
+(90,170) because class rows include nested/anonymous duplicates and classes without root
+counters; the report root counters are authoritative and were used for the headline numbers.
+This is a measurement artifact, not reconciled further.
