@@ -29,3 +29,10 @@ config.json
 
 # Local runtime directory (Loom runClient: world saves, options.txt, logs)
 run/
+
+# Generated coverage artifacts (regenerate via tools/jacoco/coverage_report.sh)
+reports/jacoco-dump/
+reports/jacoco-phantom-html/
+reports/glue-html/
+reports/jacoco-phantom.xml
+reports/jacoco-phantom.exec

@@ -112,3 +112,21 @@ own (textures/lang/font/texts + assets/{fml,forge}).
   `build/intermediates/layer/` by `prepareLayerInputs`; `assembleLayer` never reads loose payload
   files directly. They are build inputs only — not runtime loose jars (the runtime loads only the
   merged layer jar).
+
+## 11. MTN-COVERAGE-003 — coverage expansion notes (DOC)
+
+- **`run-headless.sh` leaves an `Xvfb :99` behind on some runs** — the wrapper sometimes does not
+  tear the display down on clean exit. After every run: `pgrep -a Xvfb` and kill the stray pid
+  (observed pids this session: 13390, 14773). Never `pkill` a bare pattern.
+- **World coverage runs can hang when reusing the default game dir** — a stale
+  `/tmp/phantom-fabric-run` (worlds from earlier runs) correlated with a render-init hang inside
+  the 1.21.1 client (recovered only by timeout). Use an isolated `-Dphantom.gamedir=/tmp/...`
+  per world run; with that, runs complete in ~15–18 s with clean save/stop.
+- **Glue measurement classfile nuance** — `mtn.core.ClassDumpSink` executes from the transformer
+  jar copy while the rest of `mtn.core.*` runs from the host copy; the glue report needs that one
+  classfile taken from the transformer jar (otherwise one "execution data does not match"). This
+  is a measurement detail, not a runtime defect.
+- **Deferred headless areas** — client render-loop / GUI-frame rendering and natural mob
+  population (vs explicit spawns) are not driven headlessly; they stay out of scope for the
+  automated coverage runs (bounded-time, no-window policy). OpenAL still prints a benign
+  "1 device not closed" on teardown.

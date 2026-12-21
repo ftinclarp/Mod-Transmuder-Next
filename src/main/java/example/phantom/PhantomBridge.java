@@ -192,6 +192,7 @@ public class PhantomBridge implements ModInitializer {
                 LOG.info("phantom.world.actions: world server ready -> spawning entities + running commands");
                 spawnWorldEntities(cl, world);
                 runWorldCommands(cl, server);
+                exerciseWorldTileEntities(cl, world);
             } catch (Throwable t) {
                 Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
                 LOG.warn("phantom.world.actions: driver failed: " + c);
@@ -229,7 +230,8 @@ public class PhantomBridge implements ModInitializer {
             String[] cmds = {
                 "time set 1000", "weather rain 10", "difficulty 2", "seed",
                 "summon Zombie 2 70 2", "summon Cow 4 70 2", "summon Arrow 6 70 2",
-                "spawnpoint @p 0 70 0", "time query day", "clear @p"
+                "spawnpoint @p 0 70 0", "time query day", "clear @p",
+                "give @p minecraft:diamond 1", "xp 5 @p"
             };
             for (String c : cmds) {
                 try {
@@ -240,6 +242,80 @@ public class PhantomBridge implements ModInitializer {
         } catch (Throwable t) {
             Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
             LOG.warn("phantom.world.commands: skipped/failed: " + c);
+        }
+    }
+
+    /** MTN-COVERAGE-003: real TileEntity + NBT round-trip on the phantom world server. Places a
+     *  1.7.10 chest block with an ItemStack, reads the TileEntityChest back, serialises to
+     *  NBTTagCompound via writeToNBT, then re-hydrates a fresh TileEntityChest via readFromNBT and
+     *  asserts the item+count survived. Exercises World.setBlock/getTileEntity, the chest TE, NBT
+     *  write/read and ItemStack persistence end-to-end. Host-side reflection only; structure intact.
+     *  Real (non-tautological) facts asserted:
+     *    (a) a placed BlockChest yields a TileEntityChest at that exact position;
+     *    (b) writeToNBT emits a non-empty "Items" tag list for a non-empty inventory;
+     *    (c) readFromNBT restores the exact item + stackSize (deep NBT round-trip). */
+    private static void exerciseWorldTileEntities(ClassLoader cl, Object world) {
+        try {
+            Class<?> blocksCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.init.Blocks");
+            Object chestBlock = blocksCl.getField("chest").get(null);
+            Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+            Method setBlock = worldCl.getMethod("setBlock", int.class, int.class, int.class,
+                    cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block"), int.class, int.class);
+            Method getTE = worldCl.getMethod("getTileEntity", int.class, int.class, int.class);
+
+            int x = 3, y = 65, z = 3;
+            boolean placed = (Boolean) setBlock.invoke(world, x, y, z, chestBlock, 0, 3);
+            Object te = getTE.invoke(world, x, y, z);
+            Class<?> teCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.tileentity.TileEntityChest");
+            boolean isChest = te != null && teCl.isInstance(te);
+            if (!placed || !isChest) {
+                LOG.error("tile.place: FAIL placed=" + placed + " te=" + (te == null ? "null" : te.getClass().getName())
+                        + " -> no TileEntityChest at the placed chest (placement or TE registration broken)");
+                return;
+            }
+            LOG.info("tile.place: setBlock(chest," + x + "," + y + "," + z + ")=" + placed
+                    + " getTileEntity -> " + te.getClass().getName());
+
+            // put a real ItemStack (diamond x3) into slot 0
+            Class<?> itemsCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.init.Items");
+            Object diamond = itemsCl.getField("diamond").get(null);
+            Class<?> itemCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item");
+            Class<?> stackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
+            Object stack = stackCl.getConstructor(itemCl, int.class).newInstance(diamond, 3);
+            teCl.getMethod("setInventorySlotContents", int.class, stackCl).invoke(te, 0, stack);
+
+            Class<?> nbtCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTTagCompound");
+            Object tag = nbtCl.newInstance();
+            teCl.getMethod("writeToNBT", nbtCl).invoke(te, tag);
+            Object items = nbtCl.getMethod("getTagList", String.class, int.class).invoke(tag, "Items", 10);
+            int itemsLen = ((Integer) items.getClass().getMethod("tagCount").invoke(items));
+            if (itemsLen < 1) {
+                LOG.error("tile.nbt: FAIL writeToNBT Items count=" + itemsLen + " (inventory vanished in NBT write)");
+                return;
+            }
+            LOG.info("tile.nbt: writeToNBT Items=" + itemsLen + " slots");
+
+            Object te2 = teCl.newInstance();
+            teCl.getMethod("readFromNBT", nbtCl).invoke(te2, tag);
+            Object back = teCl.getMethod("getStackInSlot", int.class).invoke(te2, 0);
+            int count = -1;
+            Object backItem = null;
+            if (back != null) {
+                backItem = back.getClass().getMethod("getItem").invoke(back);
+                count = ((Integer) back.getClass().getField("stackSize").get(back));
+            }
+            boolean sameItem = backItem != null && backItem == diamond;
+            boolean sameCount = count == 3;
+            if (!sameItem || !sameCount) {
+                LOG.error("tile.nbt: FAIL round-trip item=" + backItem + " count=" + count
+                        + " expected diamond(" + diamond + ") x3 (NBT write/read lost data)");
+                return;
+            }
+            LOG.info("tile.nbt: round-trip OK item==diamond count=3 (NBTTagCompound write->read preserved the ItemStack)");
+            LOG.info("tile: PASS chest TE + NBT round-trip");
+        } catch (Throwable t) {
+            Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+            LOG.warn("phantom.world.tiles: skipped/failed: " + c);
         }
     }
 
