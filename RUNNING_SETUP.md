@@ -25,34 +25,46 @@ server-side inside the same JVM and drives the 1.21.1 proxy registry bridge.
 
 ## 4-jar target architecture (MTN-REARCH-001)
 
-Four jars make up the runtime; the Fabric host is this repo's own `jar` (a single
-jar holding the version-agnostic core `mtn.core.*` **and** the Fabric 1.21.1 host
-classes; there is no separate `core` module). Build everything and run:
+Four jars make up the runtime and all live together in the Fabric 1.21.1 `mods/`
+folder (see `../MTN-dist/mods/`):
+
+| jar | repo | role | mod id |
+|---|---|---|---|
+| **Mod-Transmuder-Next** | this repo | version-agnostic core `mtn.core.{RuntimeConfig,UrlAssembler,Transform,TransformRegistry,ClassDumpSink}` + Fabric 1.21.1 host (`PhantomBridge`, `PhantomBridgeClient`, `PhantomSelftest`) | `phantom-fabric` |
+| **MTN-layer-1.7.10** | `../MTN-layer-1.7.10` | heavy payload: relocated MC 1.7.10 + Forge/FML + launchwrapper, first-wins-merged from vendored payload inputs staged to `build/intermediates` by `prepareLayerInputs` | `mtn-layer` |
+| **MTN-transformer-1.7.10** | `../MTN-transformer-1.7.10` | versioned bytecode transforms + phantom loader (`Transformers`,`Relocator`,`PhantomLaunchLoader`, ObjectHolderRef override) + **bundled ASM 5.0.3 relocated to `mtn/internal/asm5/`**; compiled to **Java 8 bytecode** (FML/ASM 5.0.3 must be able to read it) | `mtn-transformer` |
+| **MTN-fake-api-1.7.10** | `../MTN-fake-api-1.7.10` | compatibility-shim placeholder (`mtn.fakeapi.Shims`) — early | `mtn-fake-api` |
+
+All four jars are Fabric 1.21.1 library mods (environment `*`, no entrypoints). The host
+jar (`phantom-fabric`) is the only one with entrypoints. FabricLoader discovers all four
+from `mods/`; the host resolves the three 1.7.10 library jars from their FabricLoader
+mod origins (`ModContainer.getOrigin().getPaths()`) via
+`PhantomBridge.resolveLibraryJarsFromFabric()` and populates `phantom.layerJar` /
+`phantom.extraJars` so `UrlAssembler` builds the SAME URL set as the legacy path
+(layer -> transformer -> fake-api -> stand libs -> 1.7.10.jar -> staged mods).
+**The host jar is deliberately NOT on the phantom URL set** — the phantom world must
+never see `net.fabricmc.*` (FML discovery chokes on it).
+
+Build everything (each repo builds on its own) and run:
 
 ```sh
 ./gradlew jar              # this repo: Mod-Transmuder-Next host+core jar
-# plus the three sibling builds listed above
+# plus the three sibling builds listed above (layer: ./gradlew assembleLayer,
+# transformer/fake-api: ./gradlew jar)
 ```
 
-| jar | repo | role | path |
-|---|---|---|---|
-| **Mod-Transmuder-Next** | this repo | version-agnostic core `mtn.core.{RuntimeConfig,UrlAssembler,Transform,TransformRegistry,ClassDumpSink}` + Fabric 1.21.1 host (`PhantomBridge`, `PhantomBridgeClient`, `PhantomSelftest`) | `build/libs/mod-transmuder-next.jar` (production `remapJar`; dev jar `build/devlibs/mod-transmuder-next-dev.jar`) |
-| **MTN-layer-1.7.10** | `../MTN-layer-1.7.10` | heavy payload: relocated MC 1.7.10 + Forge/FML + launchwrapper, first-wins-merged from vendored payload inputs staged to `build/intermediates` by `prepareLayerInputs` | `build/libs/mtn-layer-1.7.10.jar` (~9 MB) |
-| **MTN-transformer-1.7.10** | `../MTN-transformer-1.7.10` | versioned bytecode transforms + phantom loader (`Transformers`,`Relocator`,`PhantomLaunchLoader`, ObjectHolderRef override) + **bundled ASM 5.0.3**; compiled to **Java 8 bytecode** (FML/ASM 5.0.3 must be able to read it) | `build/libs/mtn-transformer-1.7.10.jar` (~330 KB) |
-| **MTN-fake-api-1.7.10** | `../MTN-fake-api-1.7.10` | compatibility-shim placeholder (`mtn.fakeapi.Shims`) — early | `build/libs/mtn-fake-api-1.7.10.jar` (1 KB) |
+Then drop all four jars plus fabric-api 0.102.0+1.21.1 into the Fabric 1.21.1
+`mods/` folder and run runClient with the mode flags.
 
-`runClient` auto-wires the phantom URL set (first-wins): `-Dphantom.layerJar` = the
-layer jar (single-jar payload holding relocated vanilla + Forge/FML + launchwrapper),
-then `-Dphantom.extraJars` = **transformer + fake-api** (`MTN-LAYER-PACK-001`: ASM 5.0.3
-is BUNDLED INSIDE the transformer jar, so there is no loose asm/forge/launchwrapper jar
-on the URL set), then the 1.7.10 stand `libs` + `jar17`, then the staged mods jars.
-**The host jar is deliberately NOT on the phantom URL set** — the phantom world must
-never see fabric-dependent host classes (FML discovery chokes on `net.fabricmc.*`).
+`runClient` auto-wires the phantom URL set. Default path keeps the legacy
+sibling-jar wiring (`-Dphantom.layerJar` / `-Dphantom.extraJars` pointing at the
+sibling `build/libs` jars). With `-Dphantom.discoverLibs=true` (headless runs that
+stage the 3 libs as Fabric mods via `-Dfabric.addMods=<mods dir>`) the jar-path
+`-Dphantom.*` props are left EMPTY so the host resolves mtn-layer/transformer/fake-api
+through FabricLoader mod origins instead (`mods/` layout). External 1.7.10 data
+props are unaffected either way.
 Legacy `-Dphantom.forgeJar` / `-Dphantom.extraJars` on the CLI are still honoured
 (appended/override) for back-compat; the default 4-jar-only path needs none of them.
-The host keeps the 1.7.10-specific FML/Forge bootstrap + proxy registration
-(`PhantomBridge`) — that host placement is a documented remaining gap; the phantom
-structure is untouched ("structure is law").
 
 ### External 1.7.10 data (not the four jars)
 

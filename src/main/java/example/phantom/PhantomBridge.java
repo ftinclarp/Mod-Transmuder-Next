@@ -24,9 +24,14 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Optional;
+
+import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.loader.api.ModContainer;
 
 import mtn.core.RuntimeConfig;
 import mtn.core.UrlAssembler;
@@ -900,6 +905,10 @@ public class PhantomBridge implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        // MTN-FABRIC-001: resolve the 3 1.7.10 library jars as Fabric mod origins (they now live
+        // in the Fabric mods/ folder with the host). Legacy -Dphantom.* jar paths still win when
+        // set (headless/legacy runs), so exact prior URL order is preserved either way.
+        resolveLibraryJarsFromFabric();
         // MTN-REARCH-001: runtime config + phantom URL assembly now live in the version-agnostic
         // core (Mod-Transmuder-Next, mtn.core). The host keeps the 1.7.10-specific plumbing below
         // (mods staging, FML bootstrap, registry capture, 1.21.1 proxies).
@@ -1113,7 +1122,7 @@ public class PhantomBridge implements ModInitializer {
             // ModContainer for the staged mod (class is later loaded via the phantom CL, relocated).
             if (fmlModsStaged[0]) {
                 try {
-                    Class<?> asmTypeCl = cl.loadClass("org.objectweb.asm.Type");
+                    Class<?> asmTypeCl = cl.loadClass("mtn.internal.asm5.org.objectweb.asm.Type");
                     Object origModType = asmTypeCl.getMethod("getObjectType", String.class).invoke(null, "cpw/mods/fml/common/Mod");
                     Class<?> mcfCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.ModContainerFactory");
                     Object mcf = mcfCl.getMethod("instance").invoke(null);
@@ -1295,6 +1304,62 @@ public class PhantomBridge implements ModInitializer {
             }
         } catch (Exception e) {
             LOG.error("phantom setup failed", e);
+        }
+    }
+
+    /** MTN-FABRIC-001: ids of the 1.7.10 library mods (the order matches LICENSE: layer first,
+     *  then transformer, then fake-api - exactly the order UrlAssembler yields via extraJars). */
+    private static final String[] LIBRARY_MOD_IDS = { "mtn-layer", "mtn-transformer", "mtn-fake-api" };
+
+    /** Resolve the 1.7.10 library jar Paths from FabricLoader mod origins (mods/ layout) when no
+     *  -Dphantom.* jar-path fallback is set. Populates phantom.layerJar / phantom.extraJars so the
+     *  version-agnostic RuntimeConfig/UrlAssembler keep building the SAME URL set (layer ->
+     *  transformer -> fake-api -> stand libs -> 1.7.10.jar -> staged mods). Fails clearly if a
+     *  required library mod is missing and the 1.7.10 runtime is actually requested. */
+    private static void resolveLibraryJarsFromFabric() {
+        boolean legacyLayer = !System.getProperty("phantom.layerJar", "").isEmpty();
+        boolean legacyExtras = !System.getProperty("phantom.extraJars", "").isEmpty();
+        if (legacyLayer || legacyExtras) {
+            LOG.info("phantom.libs: legacy -Dphantom.* jar paths present; FabricLoader resolution skipped (fallback preserved)");
+            return;
+        }
+        Map<String, String> resolved = new LinkedHashMap<String, String>();
+        for (String id : LIBRARY_MOD_IDS) {
+            Optional<ModContainer> mc = FabricLoader.getInstance().getModContainer(id);
+            if (mc.isPresent()) {
+                java.util.List<java.nio.file.Path> paths = mc.get().getOrigin().getPaths();
+                if (!paths.isEmpty()) {
+                    resolved.put(id, paths.get(0).toAbsolutePath().toString());
+                }
+            }
+        }
+        LOG.info("phantom.libs: FabricLoader mod-origin resolution: " + resolved);
+        if (resolved.containsKey("mtn-layer")) {
+            System.setProperty("phantom.layerJar", resolved.get("mtn-layer"));
+        }
+        StringBuilder extras = new StringBuilder();
+        for (String id : new String[] { "mtn-transformer", "mtn-fake-api" }) {
+            String p = resolved.get(id);
+            if (p != null) {
+                if (extras.length() > 0) extras.append(File.pathSeparator);
+                extras.append(p);
+            }
+        }
+        if (extras.length() > 0) System.setProperty("phantom.extraJars", extras.toString());
+
+        // Clear failure when the 1.7.10 runtime is actually requested (selftest / world-driver)
+        // but a required library mod could not be resolved.
+        boolean needPhantom = "true".equalsIgnoreCase(System.getProperty("phantom.selftest", "false"))
+                || "true".equalsIgnoreCase(System.getProperty("phantom.worldDriven", "false"));
+        List<String> missing = new ArrayList<String>();
+        for (String id : LIBRARY_MOD_IDS) {
+            if (!resolved.containsKey(id)) missing.add(id);
+        }
+        if (needPhantom && !missing.isEmpty()) {
+            LOG.error("phantom.libs: required 1.7.10 library mod not resolved via FabricLoader: "
+                    + missing + " (place the jar(s) in the Fabric mods/ folder, e.g. mtn-layer/"
+                    + "mtn-transformer/mtn-fake-api, or set the legacy -Dphantom.layerJar/-Dphantom.extraJars paths)");
+            System.exit(1);
         }
     }
 

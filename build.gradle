@@ -62,6 +62,7 @@ def phantomModsDir          = System.getProperty("phantom.modsDir")
 def phantomModsEntry        = System.getProperty("phantom.modsEntry")
 def phantomForgeJar         = System.getProperty("phantom.forgeJar")
 def phantomExtraJars        = System.getProperty("phantom.extraJars")
+def phantomDiscoverLibs     = System.getProperty("phantom.discoverLibs")
 
 // Fail fast (with an actionable message) when a sibling artifact has not been built yet.
 tasks.register('checkPhantomPayload') {
@@ -100,10 +101,18 @@ tasks.named("runClient", JavaExec) {
     // phantom URL set; forge/launchwrapper come from the layer jar only.
     // CLASSLOADER BOUNDARY: this host jar is NOT on the phantom URL set — the phantom world must
     // never see the fabric-dependent host classes (FML discovery chokes on net.fabricmc.*).
-    pjvm.add("-Dphantom.layerJar=" + layerJar.absolutePath)
-    String legacyExtra = phantomExtraJars
-    String mtnExtra = [transJar.absolutePath, fakeJar.absolutePath].join(File.pathSeparator)
-    pjvm.add("-Dphantom.extraJars=" + (legacyExtra == null || legacyExtra.isEmpty() ? mtnExtra : legacyExtra + File.pathSeparator + mtnExtra))
+    // MTN-FABRIC-001: default keeps the legacy sibling-jar wiring; with -Dphantom.discoverLibs
+    // (headless runs that stage the 3 libs as Fabric mods via -Dfabric.addMods) the jar-path
+    // -Dphantom.* props are left EMPTY so the host resolves mtn-layer/transformer/fake-api through
+    // FabricLoader mod origins instead (mods/ layout). External 1.7.10 data props are unaffected.
+    if (phantomDiscoverLibs == null || phantomDiscoverLibs.isEmpty()) {
+        pjvm.add("-Dphantom.layerJar=" + layerJar.absolutePath)
+        String legacyExtra = phantomExtraJars
+        String mtnExtra = [transJar.absolutePath, fakeJar.absolutePath].join(File.pathSeparator)
+        pjvm.add("-Dphantom.extraJars=" + (legacyExtra == null || legacyExtra.isEmpty() ? mtnExtra : legacyExtra + File.pathSeparator + mtnExtra))
+    }
+    def fabricAddMods = System.getProperty("fabric.addMods")
+    if (fabricAddMods != null && !fabricAddMods.isEmpty()) pjvm.add("-Dfabric.addMods=" + fabricAddMods)
     if (phantomModsDir != null && !phantomModsDir.isEmpty())      pjvm.add("-Dphantom.modsDir=" + phantomModsDir)
     else                                                          pjvm.add("-Dphantom.modsDir=" + layerMods.absolutePath)
     if (phantomModsEntry != null && !phantomModsEntry.isEmpty())  pjvm.add("-Dphantom.modsEntry=" + phantomModsEntry)

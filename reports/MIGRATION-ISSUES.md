@@ -169,3 +169,43 @@ i.e. it needs heavy extra stubbing (full skin/model/capabilities plumbing) beyon
 player stub. Per the "no rabbit-hole" policy it is deliberately NOT opened; the family covers
 GuiFurnace + GuiDispenser + GuiIngameMenu instead. GuiInventory / ContainerPlayer / InventoryCrafting
 remain at 0 covered (documented gap).
+
+## 15. MTN-FABRIC-001 — four jars as Fabric 1.21.1 library mods (FIXED)
+
+- **All 4 jars carry `fabric.mod.json`** — host `phantom-fabric` (entrypoints: main `PhantomBridge`,
+  client `PhantomBridgeClient`/`PhantomSelftest`); the three 1.7.10 libs `mtn-layer`,
+  `mtn-transformer`, `mtn-fake-api` are library mods (environment `*`, empty entrypoints, no
+  entrypoint classes). Verified each rebuilt jar contains `fabric.mod.json`.
+- **FabricLoader mod-origin resolution** — `PhantomBridge.resolveLibraryJarsFromFabric()` resolves
+  the three 1.7.10 library jar Paths from `ModContainer.getOrigin().getPaths()` when no
+  `-Dphantom.layerJar`/`-Dphantom.extraJars` legacy fallback is set, populates the same
+  `phantom.layerJar`/`phantom.extraJars` so `UrlAssembler` yields the identical URL set
+  (layer -> transformer -> fake-api -> stand libs -> jar17 -> staged mods). Host jar stays OFF
+  the phantom URL set (`net.fabricmc.*` never reaches FML discovery). Selftest PASS 23/23 via
+  this path (`-Dphantom.discoverLibs=true -Dfabric.addMods=<mods dir>`).
+- **Legacy fallback preserved** — when `-Dphantom.layerJar` or `-Dphantom.extraJars` is set,
+  FabricLoader resolution is skipped and the prior sibling-jar wiring is used exactly as before;
+  selftest PASS 23/23 in legacy mode too.
+- **Non-tautology proof** — removed `mtn-transformer` from the temp mods dir -> clear FAIL
+  ("required 1.7.10 library mod not resolved via FabricLoader: [mtn-transformer]", exit 1);
+  restored -> PASS 23/23.
+- **ASM 5.0.3 fully relocated** — transformer jar ships NO `org/objectweb/asm.*` at root; all
+  ASM classes live under `mtn/internal/asm5/org/objectweb/asm/**` so the Fabric 1.21.1 game
+  classpath (which supplies its own ASM 9) never sees ASM 5. Verified 0 root asm classes, 181
+  relocated classes.
+- **1.7.10 assets isolated from Fabric 1.21.1 resource manager** — layer jar moves `assets/**`
+  and top-level resource files under `mtn_payload/1.7.10/{assets,root}/`; only loadable 1.7.10
+  class entries (`Start.class`, `ibxm/**`, `paulscode/**`) keep root paths. Zero `assets/minecraft`
+  at jar root; 999 entries under `mtn_payload/1.7.10/assets`.
+
+## 16. MTN-dist layout — mods/ replaces fabric-mods/ + runtime-jars/ (FIXED)
+
+- `MTN-dist/mods/` now holds all 4 jars (`mod-transmuder-next.jar`, `mtn-layer-1.7.10.jar`,
+  `mtn-transformer-1.7.10.jar`, `mtn-fake-api-1.7.10.jar`) plus external `fabric-api
+  0.102.0+1.21.1` to be added by the user. `runtime-mods/mtnexample-1.0.jar` staged via
+  `-Dphantom.modsDir`. `runtime-jars/` and `fabric-mods/` removed (no `runtime-jars/` in dist).
+- `README.txt` / `launch-args.txt`: JVM args only for external 1.7.10 data paths/flags
+  (`-Dphantom.libs/jar17/natives/assets/mcpCsvDir`, `-Dphantom.modsDir`, mode flags); no
+  jar-path `-Dphantom.layerJar`/`-Dphantom.extraJars` for the 3 libs (resolved via Fabric
+  discovery). Documented 4 mod ids and the mods/ layout.
+
