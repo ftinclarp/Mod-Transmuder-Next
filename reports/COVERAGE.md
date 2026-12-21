@@ -33,17 +33,20 @@ performs that step (takes `MTN_GLUE_EXEC=<exec-file>`) and prints the glue total
 | set | LINE | METHOD | BRANCH | CLASS |
 |---|---|---|---|---|
 | layer, baseline (c35d807) | 24.0% | 29.1% | 13.1% | 68.9% |
-| layer, now | **28.6%** | **33.9%** | **16.9%** | **71.0%** |
+| layer, now | **29.1%** | **33.7%** | **17.2%** | **70.7%** |
 | glue, baseline (c35d807) | 58.1% | 59.6% | 32.1% | 41.2% |
-| glue, now | **59.2%** | **60.4%** | **32.9%** | **41.2%** |
+| glue, now | **61.7%** | **62.3%** | **34.7%** | **41.2%** |
 
-Layer totals now: 20,266/70,975 lines, 1,200/1,689 classes (115 packages); merged exec = selftest
-run + two isolated-gamedir world runs; 0 "does not match" on both reports. The line/class totals
-grew versus the baseline because the fresh isolated-gamedir world run loaded many more classes
-than the earlier reuse-gamedir runs. Glue totals: 739/1,248 lines, 7/17 classes, 0 "does not
-match". (JaCoCo class-level XML sums differ slightly from root counters because of nested and
-anonymous classes; the root counters above are authoritative. The XML-root vs CSV line-total
-difference is a known aggregation artifact, noted in MIGRATION-ISSUES #12.)
+Layer totals now: 20,940/71,933 lines, 1,226/1,735 classes (117 packages); merged exec = selftest
+run + prior world runs + three world-driven runs against the 1.7.10 client (one that opens the
+GuiChest headlessly, MTN-COVERAGE-005) — 0 "does not match" on both reports. The line/class
+totals grew versus the baseline because the extra runs load the GUI classes (GuiChest,
+GuiContainer, ContainerChest, InventoryBasic, Slot, …) that no earlier scenario loaded. Glue
+totals: 846/1,372 lines, 94/151 methods, 7/17 classes, 0 "does not match" (exec = selftest glue
+run + a superflat world glue run so the new host-side GUI-driver code is measured). (JaCoCo
+class-level XML sums differ slightly from root counters because of nested and anonymous classes;
+the root counters above are authoritative. The XML-root vs CSV line-total difference is a known
+aggregation artifact, noted in MIGRATION-ISSUES #12.)
 
 ## Spawn/entity area (new deterministic spawn-path scenario)
 
@@ -71,3 +74,40 @@ places a chest TileEntity; per-class in the merged report:
 | NBTTagCompound | 32/103 | 23.7% |
 | NBTTagList | 14/71 | 16.5% |
 | ItemStack | 71/223 | 24.1% |
+
+## GUI area (new, MTN-COVERAGE-005 — headless GuiChest open)
+
+The world-driven run now also opens the relocated 1.7.10 GuiChest headlessly on the 1.7.10 client
+thread and keeps it rendering for ~6 s (`exerciseGuiChest` in `PhantomBridge`; host-side reflection
+only, structure intact). The 1.7.10 client sits at the main menu (no player/world), so the driver
+stubs a minimal `EntityClientPlayerMP` via `sun.misc.Unsafe` for the fields the Menu-adjacent tick
+loop + `GuiContainer` path read (`capabilities`, `dataWatcher` health id 6, `inventory`,
+`openContainer`, `worldObj` = the live driven WorldServer, `posX/Y/Z`), then schedules
+`Minecraft.func_152344_a` → `displayGuiScreen(new GuiChest(playerInventory, chestInv))`.
+
+Per-class in the merged report (was not loaded before — no prior scenario opened a GUI):
+
+| class | coverage |
+|---|---|
+| GuiChest | LINE 20/20 (100.0%), METHOD 4/4 (100.0%), BRANCH 2/4, CLASS 1/1 |
+| GuiContainer | 28 lines covered (was 0) |
+| ContainerChest | 14 lines covered (was 0) |
+| InventoryBasic | 12 lines covered (was 0) |
+| Slot | 9 lines covered (was 0) |
+| GuiScreen | 44 lines covered (was 22) |
+
+Screenshot (1.7.10 `ScreenShotHelper.saveScreenshot`, the GUI lives on the 1.7.10 LWJGL2
+framebuffer): `reports/GuiChest-1.7.10.png`. Assertion + BREAK proof: see
+`TESTS.md` / `COVERAGE-005-GuiChest.md`.
+
+## Reproducible GuiChest world run (MTN-COVERAGE-005)
+
+The existing world-driven command now opens GuiChest once the world server is up (idle window must
+cover the ~6 s GUI render; `idle_secs=50` in these runs):
+
+```sh
+JAVA_HOME=/usr/lib/jvm/java-21-openjdk timeout 175 scripts/run-headless.sh \
+  -Dphantom.gamedir=/tmp/mtn-gui-chest -Dphantom.world=12345 -Dphantom.worldType=DEFAULT \
+  -Dphantom.worldName=GuiChestW -Dphantom.worldDriven=true -Dphantom.idle_secs=50 \
+  -Dphantom.coverage=true -Dphantom.classDump=$PWD/reports/jacoco-dump
+```

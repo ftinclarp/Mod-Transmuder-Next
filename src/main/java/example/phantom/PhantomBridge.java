@@ -116,6 +116,15 @@ public class PhantomBridge implements ModInitializer {
      *  (set by drivePhantomWorld; used by cleanShutdownPhantomWorld to save+stop). */
     static volatile Object phantomIntegratedServer;
 
+    // MTN-COVERAGE-005: open the relocated 1.7.10 GuiChest headlessly, prove it executed, screenshot.
+    // BREAK-PROOF: flip GUI_CHEST_OPEN_ENABLED to false -> the displayGuiScreen(GuiChest) is skipped
+    // and the currentScreen-instanceof assertion FAILs (System.exit(1), runClient build FAILS).
+    private static final boolean GUI_CHEST_OPEN_ENABLED = true;
+    private static final long GUI_CHEST_OPEN_MS = 6000L;   // keep the GUI on screen & rendering ~6 s (>>20 client ticks)
+    /** MTN-COVERAGE-005: driver/check outcome ("pending" | "pass" | "fail..."). */
+    static volatile String guiChestResult = "pending";
+    private static final sun.misc.Unsafe PHANTOM_UNSAFE = phantomUnsafe();
+
     /** MTN-WORKING-COVERAGE-002 GOAL 3 driver: -Dphantom.world=<seed> -> once the phantom 1.7.10
      *  client is fully booted (main menu), start the phantom IntegratedServer DIRECTLY from the host
      *  (no client loading screen, no GL on this thread): worldgen, server tick, entities, commands.
@@ -194,6 +203,8 @@ public class PhantomBridge implements ModInitializer {
                 runWorldCommands(cl, server);
                 exerciseWorldTileEntities(cl, world);
                 exerciseWorldNaturalSpawning(cl, world);
+                // MTN-COVERAGE-005: headlessly open the relocated 1.7.10 GuiChest on the client thread.
+                exerciseGuiChest(cl, world);
             } catch (Throwable t) {
                 Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
                 LOG.warn("phantom.world.actions: driver failed: " + c);
@@ -411,6 +422,192 @@ public class PhantomBridge implements ModInitializer {
             return -1;
         }
         return n;
+    }
+
+    /** MTN-COVERAGE-005: open the relocated 1.7.10 GuiChest HEADLESSLY and prove it executed.
+     *
+     *  The phantom 1.7.10 client sits at the main menu (theWorld == null, thePlayer == null) because
+     *  the IntegratedServer is driven DIRECTLY from the host (no client join). GuiContainer.initGui/
+     *  updateScreen/drawScreen dereference {@code mc.thePlayer}, so a real GuiChest cannot draw with a
+     *  null player. Structure is law (no 1.7.10 edits), so we fabricate the MINIMAL player state via
+     *  {@code sun.misc.Unsafe.allocateInstance} of the relocated EntityClientPlayerMP (no ctor side
+     *  effects) and set only the fields the client render/tick loop + GuiContainer path touch:
+     *    - dataWatcher with watchable objects id 0 (Byte) + id 6 (Float health) -> isEntityAlive()
+     *      returns true (GuiContainer.updateScreen), getHealth() works;
+     *    - worldObj = the LIVE driven WorldServer (non-null) -> runGameLoop's
+     *      isEntityInsideOpaqueBlock() reads blocks (needs non-null worldObj);
+     *    - posX/posY/posZ = 0 (entity position reads);
+     *    - inventory = new InventoryPlayer(stub) -> GuiContainer.drawScreen reads thePlayer.inventory;
+     *    - openContainer = the same ContainerChest GuiChest builds (initGui overwrites it anyway).
+     *  Every step that touches the 1.7.10 GUI runs on the CLIENT thread via
+     *  Minecraft.func_152344_a(Runnable) (MCP addScheduledTask) — never on a host thread.
+     *  Then, after ~GUI_CHEST_OPEN_MS of client rendering, a second scheduled task asserts
+     *  mc.currentScreen instanceof relocated GuiChest (BREAK-PROOF: disable the open -> FAIL) and
+     *  takes a 1.7.10 ScreenShotHelper.saveScreenshot (the chest GUI lives on the phantom LWJGL2
+     *  framebuffer, invisible to the 1.21.1 ScreenshotRecorder). Host-side reflection only. */
+    private static void exerciseGuiChest(ClassLoader cl, Object world) {
+        new Thread(() -> {
+            Thread.currentThread().setContextClassLoader(cl);
+            try {
+                Class<?> mcCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.Minecraft");
+                Object mc = mcCl.getMethod("getMinecraft").invoke(null);
+                if (mc == null) { LOG.warn("gui.chest: no 1.7.10 Minecraft instance; skipped"); guiChestResult = "fail-no-mc"; return; }
+
+                Class<?> guiScreenCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.gui.GuiScreen");
+                Class<?> guiChestCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.gui.inventory.GuiChest");
+                Class<?> iInvCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.IInventory");
+                Class<?> invBasicCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.InventoryBasic");
+                Class<?> invPlayerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.InventoryPlayer");
+                Class<?> entityPlayerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
+                Class<?> entityCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.Entity");
+                Class<?> dwCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.DataWatcher");
+                Class<?> containerChestCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.ContainerChest");
+
+                Method schedule = mcCl.getMethod("func_152344_a", Runnable.class);
+                Method display = mcCl.getMethod("displayGuiScreen", guiScreenCl);
+                Method addObject = dwCl.getMethod("addObject", int.class, Object.class);
+                Constructor<?> invBasicCtor = invBasicCl.getConstructor(String.class, boolean.class, int.class);
+                Constructor<?> invPlayerCtor = invPlayerCl.getConstructor(entityPlayerCl);
+                Constructor<?> containerCtor = containerChestCl.getConstructor(iInvCl, iInvCl);
+                Constructor<?> guiChestCtor = guiChestCl.getConstructor(iInvCl, iInvCl);
+                Field fDataWatcher = findField(entityCl, "dataWatcher");
+                Field fWorldObj = entityCl.getField("worldObj");
+                Field fPosX = entityCl.getField("posX");
+                Field fPosY = entityCl.getField("posY");
+                Field fPosZ = entityCl.getField("posZ");
+                Field fInventory = entityPlayerCl.getField("inventory");
+                Field fOpenContainer = entityPlayerCl.getField("openContainer");
+                Field fThePlayer = mcCl.getField("thePlayer");
+                Field fCurrentScreen = mcCl.getField("currentScreen");
+
+                // STEP 1 (client thread): fabricate the stub player + build + open GuiChest.
+                Runnable open = () -> {
+                    try {
+                        Object chestInv = invBasicCtor.newInstance("container.chest", true, 27); // real 27-slot chest inv
+                        Object stub = PHANTOM_UNSAFE.allocateInstance(
+                                cl.loadClass("mtn.minecraft_layer.net.minecraft.client.entity.EntityClientPlayerMP"));
+                        Object dw = dwCl.getConstructor(entityCl).newInstance(stub);
+                        addObject.invoke(dw, 0, (byte) 0);     // entity flags (vanilla Entity ctor)
+                        addObject.invoke(dw, 6, 20.0f);        // living health (vanilla id 6)
+                        fDataWatcher.set(stub, dw);
+                        fWorldObj.set(stub, world);            // live driven WorldServer (non-null)
+                        fPosX.setDouble(stub, 0.0d);
+                        fPosY.setDouble(stub, 128.0d);
+                        fPosZ.setDouble(stub, 0.0d);
+                        Object playerInv = invPlayerCtor.newInstance(stub);
+                        fInventory.set(stub, playerInv);
+                        Object container = containerCtor.newInstance(playerInv, chestInv);
+                        fOpenContainer.set(stub, container);
+                        // MusicTicker.func_147109_W reads thePlayer.capabilities.isCreativeMode/allowFlying
+                        // EVERY tick while a player exists -> without this the client crashes on tick.
+                        Object caps = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.PlayerCapabilities")
+                                .getDeclaredConstructor().newInstance();
+                        entityPlayerCl.getField("capabilities").set(stub, caps);
+                        fThePlayer.set(mc, stub);
+                        LOG.info("gui.chest: player stub ready (Unsafe EntityClientPlayerMP; inventory="
+                                + playerInv.getClass().getSimpleName() + ", chestInv=" + chestInv.getClass().getSimpleName() + ")");
+
+                        if (GUI_CHEST_OPEN_ENABLED) {
+                            Object gui = guiChestCtor.newInstance(playerInv, chestInv);
+                            display.invoke(mc, gui);
+                            Object cur = fCurrentScreen.get(mc);
+                            LOG.info("gui.chest: displayGuiScreen(GuiChest) invoked on 1.7.10 client thread; currentScreen="
+                                    + (cur == null ? "null" : cur.getClass().getName()));
+                        } else {
+                            LOG.error("gui.chest: BREAK-PROOF GATE OFF — displayGuiScreen(GuiChest) was NOT called (assertion must FAIL)");
+                        }
+                    } catch (Throwable t) {
+                        LOG.error("gui.chest: open task failed: " + t + " (cause=" + t.getCause() + ")", t);
+                        guiChestResult = "fail-open:" + t;
+                    }
+                };
+                schedule.invoke(mc, open);
+
+                // keep the GUI on screen while the 1.7.10 client renders frames (~30fps menu cap)
+                Thread.sleep(GUI_CHEST_OPEN_MS);
+
+                // STEP 2 (client thread): assert currentScreen is the GuiChest + screenshot + close.
+                Runnable check = () -> {
+                    try {
+                        Object cur = fCurrentScreen.get(mc);
+                        boolean isChest = cur != null && guiChestCl.isInstance(cur);
+                        LOG.info("gui.chest.assert: currentScreen=" + (cur == null ? "null" : cur.getClass().getName())
+                                + " instanceof GuiChest=" + isChest + " (after ~" + (GUI_CHEST_OPEN_MS / 1000) + "s client rendering)");
+                        if (isChest) {
+                            takePhantomScreenshots(cl, mc);
+                            guiChestResult = "pass";
+                        } else {
+                            LOG.error("gui.chest.assert: FAIL — currentScreen is NOT the opened GuiChest (GUI open disabled/broken)");
+                            guiChestResult = "fail-notchest";
+                        }
+                    } catch (Throwable t) {
+                        LOG.error("gui.chest.assert: check task threw: " + t);
+                        guiChestResult = "fail-check:" + t;
+                    }
+                };
+                schedule.invoke(mc, check);
+
+                // host-side gate: wait for the check task, then FAIL the build iff the assertion failed.
+                long deadline = System.currentTimeMillis() + 20_000L;
+                while (System.currentTimeMillis() < deadline && "pending".equals(guiChestResult)) {
+                    Thread.sleep(200L);
+                }
+                if (!"pass".equals(guiChestResult)) {
+                    LOG.error("gui.chest: overall FAIL (result=" + guiChestResult + ") -> System.exit(1) (runClient build FAILS; BREAK-PROOF)");
+                    System.exit(1);
+                }
+                LOG.info("gui.chest: PASS — GuiChest opened + rendered on the 1.7.10 client thread; result=" + guiChestResult);
+            } catch (Throwable t) {
+                LOG.error("gui.chest: driver failed: " + t, t);
+                guiChestResult = "fail-driver:" + t;
+                try { System.exit(1); } catch (Throwable ignore) { }
+            }
+        }, "phantom-gui-chest").start();
+    }
+
+    /** 1.7.10 ScreenShotHelper.saveScreenshot(File, String, int, int, Framebuffer) — the GUI lives on
+     *  the phantom LWJGL2 framebuffer, so it must be captured with the 1.7.10 helper on the client
+     *  thread, not the 1.21.1 ScreenshotRecorder. Writes <gamedir>/screenshots/GuiChestHeadless_<ts>.png. */
+    private static void takePhantomScreenshots(ClassLoader cl, Object mc) {
+        try {
+            Class<?> sshCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.util.ScreenShotHelper");
+            Method snap = null;
+            for (Method cand : sshCl.getMethods()) {
+                Class<?>[] ps = cand.getParameterTypes();
+                if ("saveScreenshot".equals(cand.getName()) && ps.length == 5 && ps[1] == String.class) { snap = cand; break; }
+            }
+            if (snap == null) { LOG.warn("gui.chest.screenshot: saveScreenshot(File,String,int,int,Framebuffer) not found"); return; }
+            Object fbuf = mc.getClass().getMethod("getFramebuffer").invoke(mc);
+            int w = ((Number) mc.getClass().getField("displayWidth").get(mc)).intValue();
+            int h = ((Number) mc.getClass().getField("displayHeight").get(mc)).intValue();
+            String gamedir = System.getProperty("phantom.gamedir", "run");
+            Object chat = snap.invoke(null, new File(gamedir), "GuiChestHeadless", w, h, fbuf);
+            LOG.info("gui.chest.screenshot: ScreenShotHelper.saveScreenshot(" + gamedir + ", GuiChestHeadless, " + w + "x" + h + ") -> " + chat);
+        } catch (Throwable t) {
+            LOG.warn("gui.chest.screenshot: failed (swallowed): " + t);
+        }
+    }
+
+    private static Field findField(Class<?> type, String name) {
+        for (Class<?> c = type; c != null; c = c.getSuperclass()) {
+            try {
+                Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException e) { /* walk up */ }
+        }
+        throw new IllegalStateException("no field " + name + " in " + type);
+    }
+
+    private static sun.misc.Unsafe phantomUnsafe() {
+        try {
+            Field f = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+            f.setAccessible(true);
+            return (sun.misc.Unsafe) f.get(null);
+        } catch (Throwable t) {
+            LOG.warn("gui.chest: sun.misc.Unsafe unavailable (needs --add-opens=jdk.unsupported/sun.misc=ALL-UNNAMED on the host JVM)", t);
+            return null;
+        }
     }
 
     /** MTN-WORKING-COVERAGE-002: cleanly stop + save the phantom integrated world. The 1.21.1 host

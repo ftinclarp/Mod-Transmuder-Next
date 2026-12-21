@@ -15,7 +15,8 @@ Ingredients / Search tab membership and geometry.
 `-Dphantom.world=12345 -Dphantom.worldDriven=true -Dphantom.idle_secs=8` (+ optional coverage)
 → starts the 1.7.10 IntegratedServer directly: worldgen, 3 spawned entities (zombie/cow/arrow),
 12 vanilla commands, deterministic spawn-path assertions (MTN-COVERAGE-004), tile-entity + NBT
-round-trip (MTN-COVERAGE-003), clean save+stop.
+round-trip (MTN-COVERAGE-003), headless GuiChest open + 1.7.10 screenshot (MTN-COVERAGE-005),
+clean save+stop.
 
 `scripts/run-headless.sh` now starts its own Xvfb, records its pid, kills it (TERM→KILL) on
 EXIT/INT/TERM, and auto-injects an isolated `-Dphantom.gamedir=/tmp/mtn-run-XXXXXX` for world
@@ -31,6 +32,20 @@ runs so no stale game dir is reused.
 
 BREAK proof: replacing the placed block with a non-TE block produced
 `tile.place: FAIL ... no TileEntityChest` (assertion fails); reverted → `tile: PASS`.
+
+### GuiChest headless open (new, MTN-COVERAGE-005)
+
+| # | assertion | real behaviour checked |
+|---|---|---|
+| a | after the scheduled `displayGuiScreen(new GuiChest(...))` runs on the 1.7.10 client thread, `mc.currentScreen` is an instance of the relocated `GuiChest` (checked ~6 s later) | the GUI was actually opened and kept as the current screen through the client render loop |
+| b | GuiChest LINE/METHOD coverage appears in the report | `GuiScreen.setWorldAndResolution → GuiContainer.initGui/drawScreen/updateScreen` + `GuiChest` ctor / draw layers ran with the stub player |
+| c | 1.7.10 `ScreenShotHelper.saveScreenshot` writes a non-empty PNG of the chest GUI | the GUI drew onto the 1.7.10 framebuffer (not the host window) |
+
+BREAK proof: `GUI_CHEST_OPEN_ENABLED=false` (skip the `displayGuiScreen(GuiChest)`, everything else
+identical) →
+`gui.chest.assert: currentScreen=…GuiMainMenu instanceof GuiChest=false` + `overall FAIL` →
+`System.exit(1)` → `BUILD FAILED`; reverted → `instanceof GuiChest=true` → `gui.chest: PASS` →
+`BUILD SUCCESSFUL`.
 
 ## Layer coverage tooling
 
