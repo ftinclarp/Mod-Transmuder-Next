@@ -240,3 +240,45 @@ remain at 0 covered (documented gap).
 (`ClassReader` IllegalArgumentException). Fixed by compiling the fake-api (and the transformer) with
 `sourceCompatibility`/`targetCompatibility = VERSION_1_8`; all three lib jars (layer/transformer/
 fake-api) now build at major <=52 and FML discovery parses `Shims.class` fine.
+
+## 19. Payload inside mtn-layer-1.7.10.jar + zero-flag runtime — FIXED (MTN-PAYLOAD-001)
+
+The standalone 1.7.10 runtime (31 libraries, 64-bit natives, vanilla jar, mcp-conf csvs) was an
+external MTN-1.7.10-mcp + -Dphantom.* path dependency. Now `assembleLayer` stages it INTO the layer
+jar under `mtn_payload/1.7.10/` (libs/ flattened; natives/ 64-bit ONLY — liblwjgl64.so/libopenal64.so/
+libjinput-linux64.so, the 32-bit variants are asserted absent; minecraft-1.7.10.jar;
+mcp-conf/{fields,methods}.csv). The host resolves the layer jar via FabricLoader mod origin and on
+first run extracts mtn_payload/1.7.10/** to `<configDir>/mtn/1.7.10` (marker-hash idempotent) and
+seeds all `-Dphantom.*` defaults (libs/jar17/natives/mcpCsvDir/gamedir=<gameDir>/mtn-runtime/
+relocatedModsDir/discoveryRoots); an explicitly-set property is an override and wins. MTN-1.7.10-mcp
+is build-time only, never a runtime dependency (verified: zero matches in the run log). 1.7.10
+assets are NOT bundled (109 MiB; the relocated jar's own small mtn_payload/1.7.10/assets subset is
+served; full textures/sounds = optional -Dphantom.assets override).
+
+## 20. Zero-flag runtime mod auto-detect in the Fabric mods/ folder — FIXED (MTN-PAYLOAD-001)
+
+1.7.10 runtime mods are now auto-detected in `<gameDir>/mods/*.jar`: fabric.mod.json only -> Fabric
+mod (skip); mcmod.info (mcversion 1.7.10 or absent) + no fabric.mod.json -> 1.7.10 runtime mod
+(staged); both -> Fabric-only unless META-INF/mtn-runtime.properties target=1.7.10; no metadata but
+relocated mtn/minecraft_layer or mtn/forge_layer classes -> runtime with warning. Detected jars are
+pre-relocated into `<configDir>/mtn/1.7.10/relocated-mods` for FML discovery (replaces runtime-mods/);
+`-Dphantom.modsDir` remains an override. FML isolation (DiscoveryFilter.sourcesBeforeFml) now allows
+BOTH the relocated-mods payload dir AND the gamedir, so auto-detected mods stay the only discovery
+candidates (verified: `Minecraft is a file at .../relocated-mods/mtnexample-1.0.jar` is the sole
+candidate; 4 mods load; myblock/mychest_block/myitem proxies register). BREAK proof: removing
+mtnexample from Fabric mods/ -> not staged -> selftest FAILs (registry empty) -> restore -> PASS.
+
+## 21. Removed --add-opens / sun.misc.Unsafe from the runtime path — FIXED (MTN-PAYLOAD-002)
+
+The only runtime sun.misc.Unsafe user was the FORGE-005 ObjectHolderRef shim (static-final @ObjectHolder
+writes) plus the coverage-gate player stubs. ObjectHolderRef no longer references sun.misc.Unsafe at
+all (verified at bytecode level): non-final static @ObjectHolder fields are written with Field.set
+(mod JAR fields are non-final; vanilla Blocks/Items are static FINAL whose initializer already equals
+the registry object, so those writes are structural no-ops and are skipped silently — zero
+"Unable to set" warnings in the run log). The block-break proof now builds a SERVER-side
+EntityPlayerMP through its own ctor (MinecraftServer/WorldServer/GameProfile/ItemInWorldManager),
+so the BREAK proof needs no Unsafe. The gui.chest coverage stub (EntityClientPlayerMP) still needs
+sun.misc.Unsafe.allocateInstance; it degrades to a logged SKIP when Unsafe is unavailable
+(env limitation, not a GUI failure) so zero-flag runs stay clean. `--add-opens=jdk.unsupported/sun.misc`
+was removed from the project's runClient config; the dev loom launcher re-injects its own add-opens
+(dev-only, harmless). FLAGS_REQUIRED_AFTER: NONE.

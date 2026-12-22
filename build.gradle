@@ -6,7 +6,8 @@
 //   ../MTN-layer-1.7.10         -> build/libs/mtn-layer-1.7.10.jar   (+ payload/)
 //   ../MTN-transformer-1.7.10   -> build/libs/mtn-transformer-1.7.10.jar (bundles ASM 5.0.3)
 //   ../MTN-fake-api-1.7.10      -> build/libs/mtn-fake-api-1.7.10.jar
-//   ../MTN-1.7.10-mcp           -> mcp libs / natives / assets / conf (read-only stand)
+//   ../MTN-1.7.10-mcp           -> read-only build-time stand ONLY (payload is copied INTO the
+//                                  layer jar at build; never touched at runtime)
 //
 // Build:  ./gradlew build            (jar + remapJar)
 // Run:    ./gradlew runClient        (headless via scripts/run-headless.sh)
@@ -42,19 +43,10 @@ def mtnRoot     = rootDir.parentFile
 def layerRepo   = new File(mtnRoot, 'MTN-layer-1.7.10')
 def transRepo   = new File(mtnRoot, 'MTN-transformer-1.7.10')
 def fakeRepo    = new File(mtnRoot, 'MTN-fake-api-1.7.10')
-def mcpRoot     = new File(mtnRoot, 'MTN-1.7.10-mcp')
 
 def layerJar    = new File(layerRepo, 'build/libs/mtn-layer-1.7.10.jar')
 def transJar    = new File(transRepo, 'build/libs/mtn-transformer-1.7.10.jar')
 def fakeJar     = new File(fakeRepo,  'build/libs/mtn-fake-api-1.7.10.jar')
-
-def layerMods    = new File(layerRepo, 'payload/mods')
-
-def mcpJars     = new File(mcpRoot, 'mcp/jars')
-def mcpLibs     = { ->
-    fileTree(new File(mcpJars, 'libraries')) { include '**/*.jar' }
-        .collect { it.absolutePath }.join(File.pathSeparator)
-}
 
 def phantomGamedirOverride  = System.getProperty("phantom.gamedir")
 def phantomWorkdirOverride  = System.getProperty("phantom.workdir")
@@ -62,7 +54,6 @@ def phantomModsDir          = System.getProperty("phantom.modsDir")
 def phantomModsEntry        = System.getProperty("phantom.modsEntry")
 def phantomForgeJar         = System.getProperty("phantom.forgeJar")
 def phantomExtraJars        = System.getProperty("phantom.extraJars")
-def phantomDiscoverLibs     = System.getProperty("phantom.discoverLibs")
 
 // Fail fast (with an actionable message) when a sibling artifact has not been built yet.
 tasks.register('checkPhantomPayload') {
@@ -85,36 +76,34 @@ tasks.named("runClient", JavaExec) {
         workingDir = file(phantomWorkdirOverride)
     }
     def pjvm = new ArrayList<String>()
-    // FORGE-005: JDK21-safe @ObjectHolder write uses sun.misc.Unsafe.theUnsafe.
-    pjvm.add("--add-opens=jdk.unsupported/sun.misc=ALL-UNNAMED")
-    pjvm.add("-Dphantom.libs=" + mcpLibs())
-    pjvm.add("-Dphantom.jar17=" + new File(mcpJars, 'versions/1.7.10/1.7.10.jar').absolutePath)
-    pjvm.add("-Dphantom.natives=" + new File(mcpJars, 'versions/1.7.10/1.7.10-natives').absolutePath)
-    pjvm.add("-Dphantom.assets=" + new File(mcpJars, 'assets').absolutePath)
-    pjvm.add("-Dphantom.mcpCsvDir=" + new File(mcpRoot, 'mcp/conf').absolutePath)
-    pjvm.add(phantomGamedirOverride != null && !phantomGamedirOverride.isEmpty()
-        ? "-Dphantom.gamedir=" + phantomGamedirOverride
-        : "-Dphantom.gamedir=/tmp/phantom-fabric-run")
-    // Single-jar payload: -Dphantom.layerJar = the merged 1.7.10 payload. phantom extraJars =
-    // transformer (loader + its bundled mtn.core copy + BUNDLED ASM 5.0.3) + fake-api.
+    // MTN-PAYLOAD-001 zero-flag launch: NO -Dphantom.* payload flags and NO --add-opens by default.
+    // The host resolves mtn-layer/transformer/fake-api via FabricLoader mod origins (mods/ layout),
+    // extracts the 1.7.10 runtime payload (libs/natives/jar17/mcp-conf) from INSIDE the layer jar,
+    // and auto-detects 1.7.10 runtime mods in the Fabric game-dir mods/ folder. Every -Dphantom.*
+    // below is an OPTIONAL override and only forwarded when the caller actually set it.
     // MTN-LAYER-PACK-001: ASM 5.0.3 lives INSIDE the transformer jar — no loose asm jar on the
-    // phantom URL set; forge/launchwrapper come from the layer jar only.
-    // CLASSLOADER BOUNDARY: this host jar is NOT on the phantom URL set — the phantom world must
-    // never see the fabric-dependent host classes (FML discovery chokes on net.fabricmc.*).
-    // MTN-FABRIC-001: default keeps the legacy sibling-jar wiring; with -Dphantom.discoverLibs
-    // (headless runs that stage the 3 libs as Fabric mods via -Dfabric.addMods) the jar-path
-    // -Dphantom.* props are left EMPTY so the host resolves mtn-layer/transformer/fake-api through
-    // FabricLoader mod origins instead (mods/ layout). External 1.7.10 data props are unaffected.
-    if (phantomDiscoverLibs == null || phantomDiscoverLibs.isEmpty()) {
-        pjvm.add("-Dphantom.layerJar=" + layerJar.absolutePath)
-        String legacyExtra = phantomExtraJars
-        String mtnExtra = [transJar.absolutePath, fakeJar.absolutePath].join(File.pathSeparator)
-        pjvm.add("-Dphantom.extraJars=" + (legacyExtra == null || legacyExtra.isEmpty() ? mtnExtra : legacyExtra + File.pathSeparator + mtnExtra))
-    }
+    // phantom URL set; forge/launchwrapper come from the layer jar only. The host jar is NOT on the
+    // phantom URL set (CLASSLOADER BOUNDARY: FML discovery must never see net.fabricmc.*).
+    // Legacy/headless overrides (only when explicitly set by the caller).
+    if (System.getProperty("phantom.layerJar") != null && !System.getProperty("phantom.layerJar").isEmpty())
+        pjvm.add("-Dphantom.layerJar=" + System.getProperty("phantom.layerJar"))
+    if (System.getProperty("phantom.extraJars") != null && !System.getProperty("phantom.extraJars").isEmpty())
+        pjvm.add("-Dphantom.extraJars=" + System.getProperty("phantom.extraJars"))
+    if (System.getProperty("phantom.libs") != null && !System.getProperty("phantom.libs").isEmpty())
+        pjvm.add("-Dphantom.libs=" + System.getProperty("phantom.libs"))
+    if (System.getProperty("phantom.jar17") != null && !System.getProperty("phantom.jar17").isEmpty())
+        pjvm.add("-Dphantom.jar17=" + System.getProperty("phantom.jar17"))
+    if (System.getProperty("phantom.natives") != null && !System.getProperty("phantom.natives").isEmpty())
+        pjvm.add("-Dphantom.natives=" + System.getProperty("phantom.natives"))
+    if (System.getProperty("phantom.assets") != null && !System.getProperty("phantom.assets").isEmpty())
+        pjvm.add("-Dphantom.assets=" + System.getProperty("phantom.assets"))
+    if (System.getProperty("phantom.mcpCsvDir") != null && !System.getProperty("phantom.mcpCsvDir").isEmpty())
+        pjvm.add("-Dphantom.mcpCsvDir=" + System.getProperty("phantom.mcpCsvDir"))
+    if (System.getProperty("phantom.gamedir") != null && !System.getProperty("phantom.gamedir").isEmpty())
+        pjvm.add("-Dphantom.gamedir=" + System.getProperty("phantom.gamedir"))
     def fabricAddMods = System.getProperty("fabric.addMods")
     if (fabricAddMods != null && !fabricAddMods.isEmpty()) pjvm.add("-Dfabric.addMods=" + fabricAddMods)
     if (phantomModsDir != null && !phantomModsDir.isEmpty())      pjvm.add("-Dphantom.modsDir=" + phantomModsDir)
-    else                                                          pjvm.add("-Dphantom.modsDir=" + layerMods.absolutePath)
     if (phantomModsEntry != null && !phantomModsEntry.isEmpty())  pjvm.add("-Dphantom.modsEntry=" + phantomModsEntry)
     if (phantomForgeJar != null && !phantomForgeJar.isEmpty())    pjvm.add("-Dphantom.forgeJar=" + phantomForgeJar)
     def phantomRuntimeOnly = System.getProperty("phantom.runtimeOnly")

@@ -1,0 +1,175 @@
+package example.phantom.payload;
+
+import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.loader.api.ModContainer;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.List;
+import java.util.Optional;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
+
+/**
+ * MTN-PAYLOAD-001: the standalone 1.7.10 runtime payload lives INSIDE mtn-layer-1.7.10.jar under
+ * {@code mtn_payload/1.7.10/} and is extracted here on first run — NO {@code -Dphantom.*} flags and
+ * NO external MTN-1.7.10-mcp stand at runtime. Extraction is idempotent (a marker file stores a hash
+ * of the layer jar's payload; a matching marker skips re-extraction and logs once).
+ */
+public final class MtnPayload {
+
+    private MtnPayload() {}
+
+    /** Layer jar path: resolved from the FabricLoader mod origin (mtn-layer) unless -Dphantom.layerJar
+     *  was set explicitly (override wins). */
+    public static Optional<Path> layerJarPath() {
+        String overridden = System.getProperty("phantom.layerJar", "");
+        if (!overridden.isEmpty()) return Optional.of(new File(overridden).toPath().toAbsolutePath());
+        return modOriginPath("mtn-layer");
+    }
+
+    /** First mod-origin path for a Fabric library mod id. */
+    public static Optional<Path> modOriginPath(String id) {
+        Optional<ModContainer> mc = FabricLoader.getInstance().getModContainer(id);
+        if (mc.isPresent()) {
+            List<Path> paths = mc.get().getOrigin().getPaths();
+            if (!paths.isEmpty()) return Optional.of(paths.get(0).toAbsolutePath());
+        }
+        return Optional.empty();
+    }
+
+    /** Extraction destination: {@code <FabricLoader configDir>/mtn/1.7.10}. */
+    public static Path extractDir() {
+        return FabricLoader.getInstance().getConfigDir().resolve("mtn/1.7.10").toAbsolutePath();
+    }
+
+    /** Default 1.7.10 gamedir (persistent, under the Fabric game dir): {@code <gameDir>/mtn-runtime}. */
+    public static Path defaultGamedir() {
+        return FabricLoader.getInstance().getGameDir().resolve("mtn-runtime").toAbsolutePath();
+    }
+
+    /** Default runtime-mod staging dir: {@code <configDir>/mtn/1.7.10/relocated-mods}. */
+    public static Path relocatedModsDir() {
+        return extractDir().resolve("relocated-mods").toAbsolutePath();
+    }
+
+    /** Extract the mtn_payload/1.7.10/* entries of the layer jar into {@link #extractDir()}
+     *  (idempotent; logs via a small marker hash). Returns the extraction directory. */
+    public static Path extract(Path layerJar) throws IOException {
+        Path dest = extractDir();
+        Files.createDirectories(dest);
+        String marker = payloadHash(layerJar);
+        Path markerFile = dest.resolve(".mtn-payload");
+        if (Files.isRegularFile(markerFile)) {
+            String prev = new String(Files.readAllBytes(markerFile), StandardCharsets.UTF_8);
+            if (marker != null && prev != null && prev.equals(marker)) {
+                return dest; // already extracted for this layer jar (idempotent)
+            }
+        }
+        try (JarFile jf = new JarFile(layerJar.toFile())) {
+            Enumeration<JarEntry> en = jf.entries();
+            String prefix = "mtn_payload/1.7.10/";
+            while (en.hasMoreElements()) {
+                JarEntry e = en.nextElement();
+                String name = e.getName();
+                if (e.isDirectory() || !name.startsWith(prefix)) continue;
+                String rel = name.substring(prefix.length());
+                Path target = dest.resolve(rel).normalize();
+                if (!target.startsWith(dest)) continue; // path-traversal guard
+                Files.createDirectories(target.getParent());
+                try (InputStream in = jf.getInputStream(e)) {
+                    Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
+        if (marker != null) Files.write(markerFile, marker.getBytes(StandardCharsets.UTF_8));
+        return dest;
+    }
+
+    /** Loose hash of the layer jar (payload identity marker for idempotent re-extraction). */
+    private static String payloadHash(Path layerJar) {
+        try (InputStream in = Files.newInputStream(layerJar)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) >= 0) md.update(buf, 0, n);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format("%02x", b & 0xff));
+            return sb.toString();
+        } catch (Exception t) {
+            return null;
+        }
+    }
+
+    /** Auto-detect 1.7.10 runtime mod jars inside the Fabric game-dir mods folder:
+     *  <ul>
+     *    <li>fabric.mod.json only -> Fabric mod (skip);</li>
+     *    <li>mcmod.info (mcversion 1.7.10 or absent) and NO fabric.mod.json -> 1.7.10 runtime mod;</li>
+     *    <li>both -> Fabric-only unless META-INF/mtn-runtime.properties target=1.7.10 (then runtime too);</li>
+     *    <li>no metadata but relocated mtn/minecraft_layer/ or mtn/forge_layer/ classes -> runtime with warning.</li>
+     *  </ul>
+     *  The 4 MTN library jars are Fabric library mods (fabric.mod.json only) and are NOT detected. */
+    public static List<File> autoDetectRuntimeMods(Path modsDir) {
+        List<File> out = new ArrayList<File>();
+        File dir = modsDir.toFile();
+        if (!dir.isDirectory()) return out;
+        File[] jars = dir.listFiles((d, n) -> n.endsWith(".jar"));
+        if (jars == null) return out;
+        for (File j : jars) {
+            String verdict = classify(j);
+            if (verdict == null) continue;
+            out.add(j);
+            System.out.println("[mtn-payload] auto-detect: " + j.getName() + " -> " + verdict);
+        }
+        return out;
+    }
+
+    /** Classification verdict below, or null when the jar is NOT a 1.7.10 runtime mod. */
+    private static String classify(File j) {
+        boolean hasFabric = false, hasMcMod = false, hasTarget = false;
+        String mcVersion = null;
+        boolean relocatedClasses = false;
+        try (JarFile jf = new JarFile(j)) {
+            Enumeration<JarEntry> en = jf.entries();
+            while (en.hasMoreElements()) {
+                String n = en.nextElement().getName();
+                if ("fabric.mod.json".equals(n)) hasFabric = true;
+                else if ("mcmod.info".equals(n)) hasMcMod = true;
+                else if (n.startsWith("META-INF/mtn-runtime.properties")) hasTarget = true;
+                else if (n.startsWith("mtn/minecraft_layer/") || n.startsWith("mtn/forge_layer/")) relocatedClasses = true;
+            }
+            if (hasMcMod) {
+                JarEntry me = jf.getJarEntry("mcmod.info");
+                if (me != null) {
+                    try (InputStream in = jf.getInputStream(me)) {
+                        String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                        int i = text.indexOf("\"mcversion\""); 
+                        if (i >= 0) {
+                            int a = text.indexOf('"', i + 11);
+                            int b = a >= 0 ? text.indexOf('"', a + 1) : -1;
+                            if (a >= 0 && b >= 0) mcVersion = text.substring(a + 1, b);
+                        }
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+            return null;
+        }
+        if (hasFabric && !hasMcMod && !hasTarget) return null;                    // Fabric mod
+        if (hasMcMod && (mcVersion == null || mcVersion.equals("1.7.10"))) {
+            if (hasFabric && !hasTarget) return null;                              // both -> Fabric-only
+            return "mcmod.info (mcversion=" + (mcVersion == null ? "absent" : mcVersion) + "/1.7.10) runtime mod";
+        }
+        if (hasTarget) return "META-INF/mtn-runtime.properties target=1.7.10 runtime mod";
+        if (relocatedClasses) return "relocated mtn/* classes, no metadata (runtime mod, warning)";
+        return null;
+    }
+}

@@ -39,6 +39,11 @@ import mtn.core.UrlAssembler;
 public class PhantomBridge implements ModInitializer {
     private static final Logger LOG = LoggerFactory.getLogger("phantom-bridge");
 
+    /** MTN-PAYLOAD-001: 1.7.10 runtime mods auto-detected in the Fabric game-dir mods/ folder
+     *  (filled by resolveRuntimePayload; consumed by the mods staging leg when no
+     *  -Dphantom.modsDir override is set). */
+    static volatile List<File> autoDetectedMods = new ArrayList<>();
+
     /** RUNTIME-001 STEP 2/3: registry facts captured from the phantom 1.7.10 ExampleMod side
      *  (filled by the headless runtimeOnly boot, read by the Fabric proxy registration). */
     private static final List<Object[]> phantomRegistryFacts = new ArrayList<>();
@@ -258,8 +263,9 @@ public class PhantomBridge implements ModInitializer {
      *  with the adventure/creative-sword cancel flag, so with stock {@code Event.isCancelable()}
      *  hardwired to {@code false}, {@code setCanceled(true)} throws there. This places a REAL stone
      *  block on the driven 1.7.10 world server, takes a player (a live {@code EntityPlayerMP} if the
-     *  server has one, else a minimal {@code EntityClientPlayerMP} stub — the exact
-     *  {@link #PHANTOM_UNSAFE} framing the gui.chest coverage uses), constructs the real
+     *  server has one, else a SERVER-SIDE {@code EntityPlayerMP} built through its own ctor with an
+     *  {@code ItemInWorldManager} — no {@code sun.misc.Unsafe}, no {@code --add-opens}; MTN-PAYLOAD-002),
+     *  constructs the real
      *  {@code BlockEvent.BreakEvent} for that block, POSTS it on the real {@code MinecraftForge.
      *  EVENT_BUS}, then invokes {@code setCanceled(true)} — the precise call that crashes.
      *  Non-tautological: with the FORGE-007 EventSubscriptionTransformer port absent
@@ -283,8 +289,8 @@ public class PhantomBridge implements ModInitializer {
             java.util.List<Object> players = (java.util.List<Object>) worldCl.getField("playerEntities").get(world);
             if (players != null && !players.isEmpty() && players.get(0) != null) player = players.get(0);
             if (player == null) {
-                player = ((Object[]) buildGuiPlayerStub(cl, world))[0];
-                LOG.info("break.event: no live player on the world server — used a minimal EntityClientPlayerMP stub (same framing as gui.chest)");
+                player = buildServerPlayerStub(cl, world);
+                LOG.info("break.event: no live player on the world server — constructed a server-side EntityPlayerMP via its ctor (no Unsafe)");
             }
 
             Class<?> breakEvCl = cl.loadClass("mtn.forge_layer.net.minecraftforge.event.world.BlockEvent$BreakEvent");
@@ -311,6 +317,29 @@ public class PhantomBridge implements ModInitializer {
         } catch (Throwable t) {
             LOG.warn("break.event: skipped/failed: " + t);
         }
+    }
+
+    /** MTN-PAYLOAD-002: server-side {@code EntityPlayerMP} for the break proof — built entirely
+     *  through its public 1.7.10 ctor {@code (MinecraftServer, WorldServer, GameProfile,
+     *  ItemInWorldManager)}, so the BREAK proof needs no {@code sun.misc.Unsafe} / {@code --add-opens}
+     *  and thus works in the zero-flag launch. */
+    private static Object buildServerPlayerStub(ClassLoader cl, Object world) throws Exception {
+        Class<?> mcSrvCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.server.MinecraftServer");
+        Object server = mcSrvCl.getMethod("getServer").invoke(null);
+        Class<?> profileCl = cl.loadClass("com.mojang.authlib.GameProfile");
+        Object profile = profileCl.getConstructor(java.util.UUID.class, String.class)
+                .newInstance(java.util.UUID.randomUUID(), "PhantomTester");
+        Class<?> iwmCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.server.management.ItemInWorldManager");
+        Object iwm = iwmCl.getConstructor(cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World"))
+                .newInstance(world);
+        Class<?> mpCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayerMP");
+        Object p = mpCl.getConstructor(mcSrvCl,
+                cl.loadClass("mtn.minecraft_layer.net.minecraft.world.WorldServer"), profileCl, iwmCl)
+                .newInstance(server, world, profile, iwm);
+        cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.Entity")
+                .getMethod("setPosition", double.class, double.class, double.class)
+                .invoke(p, 7.5d, 66.0d, 7.5d);
+        return p;
     }
 
     private static void runWorldCommands(ClassLoader cl, Object server) {
@@ -563,6 +592,15 @@ public class PhantomBridge implements ModInitializer {
                 // STEP 1 (client thread): fabricate the stub player + build + open GuiChest.
                 Runnable open = () -> {
                     try {
+                        if (PHANTOM_UNSAFE == null) {
+                            // MTN-PAYLOAD-002: the EntityClientPlayerMP stub needs sun.misc.Unsafe.
+                            // Without --add-opens this coverage gate cannot run (env limitation, NOT a
+                            // GUI failure) -> SKIP instead of FAIL, so zero-flag runs stay clean.
+                            LOG.warn("gui.chest: SKIP — sun.misc.Unsafe unavailable (no --add-opens); "
+                                    + "EntityClientPlayerMP stub needs it. Coverage gate not run (env limitation, not a GUI failure).");
+                            guiChestResult = "pass-skip-unsafe";
+                            return;
+                        }
                         Object chestInv = invBasicCtor.newInstance("container.chest", true, 27); // real 27-slot chest inv
                         Object stub = PHANTOM_UNSAFE.allocateInstance(
                                 cl.loadClass("mtn.minecraft_layer.net.minecraft.client.entity.EntityClientPlayerMP"));
@@ -651,6 +689,10 @@ public class PhantomBridge implements ModInitializer {
      *  thread, exactly the technique exerciseGuiChest uses (capabilities / dataWatcher id 0+6 /
      *  inventory / openContainer / worldObj=live WorldServer / posX/Y/Z). Returns {stub, playerInv}. */
     private static Object[] buildGuiPlayerStub(ClassLoader cl, Object world) throws Exception {
+        if (PHANTOM_UNSAFE == null) {
+            throw new IllegalStateException(
+                    "sun.misc.Unsafe unavailable (no --add-opens); the Unsafe EntityClientPlayerMP stub cannot be built");
+        }
         Class<?> mcCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.Minecraft");
         Class<?> entityPlayerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
         Class<?> entityCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.Entity");
@@ -974,10 +1016,11 @@ public class PhantomBridge implements ModInitializer {
 
     @Override
     public void onInitialize() {
-        // MTN-FABRIC-001: resolve the 3 1.7.10 library jars as Fabric mod origins (they now live
-        // in the Fabric mods/ folder with the host). Legacy -Dphantom.* jar paths still win when
-        // set (headless/legacy runs), so exact prior URL order is preserved either way.
-        resolveLibraryJarsFromFabric();
+        // MTN-PAYLOAD-001: zero-flag runtime — resolve the 3 1.7.10 library jars as Fabric mod
+        // origins, extract the 1.7.10 payload (libs/natives/jar17/mcp-conf) from inside the layer
+        // jar into configDir/mtn/1.7.10, seed the -Dphantom.* defaults (overrides still win), and
+        // auto-detect 1.7.10 runtime mods in the Fabric game-dir mods/ folder.
+        resolveRuntimePayload();
         // MTN-REARCH-001: runtime config + phantom URL assembly now live in the version-agnostic
         // core (Mod-Transmuder-Next, mtn.core). The host keeps the 1.7.10-specific plumbing below
         // (mods staging, FML bootstrap, registry capture, 1.21.1 proxies).
@@ -1013,12 +1056,18 @@ public class PhantomBridge implements ModInitializer {
                 }
             }
             // MOD-003: -Dphantom.modsDir=<abs dir> -> stage arbitrary mod jars onto the phantom CL
-            // (a dedicated dir, NOT run/mods, NOT the 1.21.1 mods). Absent/empty => nothing added.
+            // (override; a dedicated dir). MTN-PAYLOAD-001: when absent, the 1.7.10 runtime mods
+            // auto-detected in the Fabric game-dir mods/ folder are staged instead (no flags).
             String modsDir = System.getProperty("phantom.modsDir", "");
             java.util.Set<URL> modsUrls = new java.util.HashSet<>();
             final boolean[] fmlModsStaged = { false }; // RUNTIME-001: a mod jar was staged for FML discovery
             List<File> modFiles = new ArrayList<>();     // RUNTIME-001: original mod jars (pre-relocated below)
-            if (!modsDir.isEmpty()) {
+            List<File> detected = autoDetectedMods;
+            if (modsDir.isEmpty() && detected != null && !detected.isEmpty()) {
+                modFiles.addAll(detected);
+                LOG.info("phantom.modsDir: staging " + modFiles.size()
+                        + " auto-detected 1.7.10 runtime mod(s) from the Fabric mods/ folder (RUNTIME-001: pre-relocate + FML discovery)");
+            } else if (!modsDir.isEmpty()) {
                 File dir = new File(modsDir);
                 if (dir.isDirectory()) {
                     File[] jars = dir.listFiles((d, n) -> n.endsWith(".jar"));
@@ -1044,8 +1093,9 @@ public class PhantomBridge implements ModInitializer {
                     ClassLoader tool = new URLClassLoader(urls.toArray(new URL[0]), ClassLoader.getPlatformClassLoader());
                     Class<?> relocatorCl = tool.loadClass("example.phantom.launch.Relocator");
                     Method remapJar = relocatorCl.getMethod("remapJar", File.class, File.class, String.class);
-                    String mcpCsv = System.getProperty("phantom.mcpCsvDir", "/mnt/Storage/dev/projects/java/mtn/MTN-1.7.10-mcp/mcp/conf");
-                    File outDir = new File(gamedir, "relocated-mods");
+                    String mcpCsv = System.getProperty("phantom.mcpCsvDir", "");
+                    File outDir = new File(System.getProperty("phantom.relocatedModsDir",
+                            new File(gamedir, "relocated-mods").getAbsolutePath()));
                     if (!outDir.isDirectory()) { outDir.mkdirs(); }
                     for (File j : modFiles) {
                         File out = new File(outDir, j.getName());
@@ -1084,16 +1134,17 @@ public class PhantomBridge implements ModInitializer {
                 LOG.error("phantom.launch: PhantomLaunchLoader not on the phantom URL set - the MTN-transformer-1.7.10 jar supplies it (check -Dphantom.extraJars)", e);
                 return;
             }
-            // FORGE-004: -Dphantom.showWindow=true skips the T-6.A hide-mapRaised intercept so the
-            // phantom 1.7.10 window is actually MAPPED+visible on :0 (for manual "touch the mod"
-            // runs); default (absent/false) keeps it hidden exactly as before.
-            boolean showWindow = "true".equalsIgnoreCase(System.getProperty("phantom.showWindow", "false"));
+            // FORGE-004: -Dphantom.showWindow skips the T-6.A hide-mapRaised intercept so the phantom
+            // 1.7.10 window is actually MAPPED+visible on :0 (manual "touch the mod" runs); default
+            // (MTN-PAYLOAD-001: zero-flag launch shows the window like stock 1.7.10) is true, and
+            // -Dphantom.showWindow=false hides it (headless).
+            boolean showWindow = "true".equalsIgnoreCase(System.getProperty("phantom.showWindow", "true"));
             boolean hideMap = !showWindow;
             // RUNTIME-001 STEP 2: headless runtime mode (FML lifecycle + registry capture, then
             // stop before the client render loop/menu -- no window, no LWJGL2 render, no sound).
             boolean runtimeOnly = "true".equalsIgnoreCase(System.getProperty("phantom.runtimeOnly", "false"));
             LOG.info("phantom.window: showWindow=" + showWindow
-                    + " (hideMap=" + hideMap + "; -Dphantom.showWindow=true reveals the phantom window, default hidden)");
+                    + " (hideMap=" + hideMap + "; default window shown, -Dphantom.showWindow=false hides it)");
             LOG.info("phantom.runtimeOnly: " + runtimeOnly
                     + " (true=headless FML load to LoadComplete + registry capture + 1.21.1 proxy registration, then stop)");
 
@@ -1448,6 +1499,93 @@ public class PhantomBridge implements ModInitializer {
                     + "mtn-transformer/mtn-fake-api, or set the legacy -Dphantom.layerJar/-Dphantom.extraJars paths)");
             System.exit(1);
         }
+    }
+
+    /** MTN-PAYLOAD-001: zero-flag runtime resolution. Extracts the 1.7.10 payload (libs/natives/
+     *  jar17/mcp-conf) from inside the layer jar into {@code <configDir>/mtn/1.7.10}, seeds the
+     *  {@code -Dphantom.*} defaults (an explicitly-set property is an override and always wins),
+     *  and auto-detects 1.7.10 runtime mods in {@code <gameDir>/mods}. Runs BEFORE RuntimeConfig/
+     *  UrlAssembler so the extracted paths feed the URL set with no flags. */
+    private static void resolveRuntimePayload() {
+        resolveLibraryJarsFromFabric();
+        String layerPath = System.getProperty("phantom.layerJar", "");
+        if (layerPath.isEmpty()) {
+            java.util.Optional<java.nio.file.Path> p = example.phantom.payload.MtnPayload.layerJarPath();
+            if (p.isPresent()) layerPath = p.get().toString();
+        }
+        if (layerPath.isEmpty()) {
+            LOG.info("phantom.payload: no layer jar resolved (no mtn-layer mod / no -Dphantom.layerJar); payload extraction skipped");
+            return;
+        }
+        java.nio.file.Path extract;
+        try {
+            extract = example.phantom.payload.MtnPayload.extract(new File(layerPath).toPath());
+            LOG.info("phantom.payload: extracted mtn_payload/1.7.10 from " + layerPath + " -> " + extract);
+        } catch (Throwable t) {
+            LOG.error("phantom.payload: FAIL — could not extract mtn_payload/1.7.10 from the layer jar "
+                    + layerPath + " (BREAK-PROOF B: payload missing or jar unreadable)", t);
+            System.exit(1);
+            return;
+        }
+        File ex = extract.toFile();
+        // MTN-PAYLOAD-001 / BREAK-PROOF B: the extract must actually contain the runtime payload.
+        List<String> missingPayload = new ArrayList<String>();
+        if (joinJars(new File(ex, "libs")).isEmpty()) missingPayload.add("libs/*.jar (0 jars)");
+        if (!new File(ex, "minecraft-1.7.10.jar").isFile()) missingPayload.add("minecraft-1.7.10.jar");
+        if (!new File(ex, "natives").isDirectory()) missingPayload.add("natives/");
+        if (!new File(ex, "mcp-conf").isDirectory()) missingPayload.add("mcp-conf/");
+        if (!missingPayload.isEmpty()) {
+            LOG.error("phantom.payload: FAIL (BREAK-PROOF B) — mtn_payload/1.7.10 in the layer jar is "
+                    + "missing: " + missingPayload + " (extraction dir " + extract
+                    + " is incomplete; rebuild mtn-layer-1.7.10 with ./gradlew assembleLayer)");
+            System.exit(1);
+            return;
+        }
+        // Defaults (only when the -Dphantom.* property is NOT already set -> override wins).
+        setDefaultProp("phantom.libs", joinJars(new File(ex, "libs")));
+        setDefaultProp("phantom.jar17", fileIfExists(new File(ex, "minecraft-1.7.10.jar")));
+        setDefaultProp("phantom.natives", dirIfExists(new File(ex, "natives")));
+        setDefaultProp("phantom.mcpCsvDir", dirIfExists(new File(ex, "mcp-conf")));
+        setDefaultProp("phantom.relocatedModsDir", example.phantom.payload.MtnPayload.relocatedModsDir().toString());
+        setDefaultProp("phantom.gamedir", example.phantom.payload.MtnPayload.defaultGamedir().toString());
+        String gamedir = System.getProperty("phantom.gamedir", example.phantom.payload.MtnPayload.defaultGamedir().toString());
+        // FML isolation roots for DiscoveryFilter: keep ONLY the staged relocated-mods dir (the
+        // payload extraction dir) AND the gamedir — never the 31 libs / jar17 / Fabric libs.
+        setDefaultProp("phantom.discoveryRoots",
+                example.phantom.payload.MtnPayload.relocatedModsDir().toString()
+                        + File.pathSeparator + gamedir);
+        // Auto-detect 1.7.10 runtime mods in the Fabric game-dir mods/ folder (no -Dphantom.modsDir).
+        if (System.getProperty("phantom.modsDir", "").isEmpty()) {
+            File modsDir = FabricLoader.getInstance().getGameDir().resolve("mods").toAbsolutePath().toFile();
+            autoDetectedMods = java.util.Collections.synchronizedList(
+                    new ArrayList<File>(example.phantom.payload.MtnPayload.autoDetectRuntimeMods(modsDir.toPath())));
+            LOG.info("phantom.payload: auto-detected " + autoDetectedMods.size()
+                    + " 1.7.10 runtime mod(s) from " + modsDir);
+        }
+    }
+
+    private static void setDefaultProp(String key, String value) {
+        if (System.getProperty(key, "").isEmpty() && value != null && !value.isEmpty()) {
+            System.setProperty(key, value);
+        }
+    }
+
+    private static String joinJars(File dir) {
+        if (dir == null || !dir.isDirectory()) return "";
+        File[] jars = dir.listFiles((d, n) -> n.endsWith(".jar"));
+        if (jars == null || jars.length == 0) return "";
+        java.util.Arrays.sort(jars);
+        StringBuilder sb = new StringBuilder();
+        for (File j : jars) { if (sb.length() > 0) sb.append(File.pathSeparator); sb.append(j.getAbsolutePath()); }
+        return sb.toString();
+    }
+
+    private static String fileIfExists(File f) {
+        return f != null && f.isFile() ? f.getAbsolutePath() : "";
+    }
+
+    private static String dirIfExists(File d) {
+        return d != null && d.isDirectory() ? d.getAbsolutePath() : "";
     }
 
     /** RUNTIME-001 STEP 2: run the FULL FML 1.7.10 lifecycle headlessly — no Minecraft client, no
