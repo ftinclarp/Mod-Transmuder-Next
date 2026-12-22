@@ -1429,6 +1429,15 @@ public class PhantomBridge implements ModInitializer {
             t.setDaemon(true);
             t.start();
 
+            // MTN-PAYLOAD-NATIVES-ALIAS follow-up: in normal (windowed) client mode the phantom
+            // thread runs the real 1.7.10 Minecraft.main -> FML loads mods through the client
+            // startGame path, so headlessFmlBoot (and its capture) is never invoked. Watch the
+            // phantom-CL FML Loader for AVAILABLE, log the active mod list, then capture registry
+            // facts for the 1.21.1 proxy registration that waits below.
+            if (!runtimeOnly) {
+                armNormalModeCapture(cl);
+            }
+
             // MTN-WORKING-COVERAGE-002 GOAL 3: -Dphantom.world=<seed> -> once the phantom client is
             // at the menu, drive it into a real 1.7.10 integrated world (non-runtimeOnly only — the
             // menu is where launchIntegratedServer is called from). Clean stop/save when the host
@@ -1505,6 +1514,59 @@ public class PhantomBridge implements ModInitializer {
             }
         }
         return phantomRegistryReady;
+    }
+
+    /** Normal client mode: poll the phantom-CL FML Loader until it reaches AVAILABLE, then log the
+     *  active mod list and capture the ExampleMod registry facts (the runtimeOnly path captures in
+     *  {@link #headlessFmlBoot}'s finally instead). Reads the Loader's private {@code instance}
+     *  field directly so the watcher never constructs a Loader before the phantom thread does.
+     *  Daemon; bounded by {@link #CAPTURE_WAIT_SECONDS}; armed once, only when !runtimeOnly. */
+    private static void armNormalModeCapture(final URLClassLoader cl) {
+        Thread w = new Thread(() -> {
+            Thread.currentThread().setContextClassLoader(cl);
+            long deadline = System.currentTimeMillis() + (long) (CAPTURE_WAIT_SECONDS - 2) * 1000L;
+            try {
+                Class<?> loaderCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.Loader");
+                Class<?> stateCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.LoaderState");
+                Class<?> modCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.ModContainer");
+                Object available = Enum.valueOf((Class) stateCl, "AVAILABLE");
+                Method hasReached = loaderCl.getMethod("hasReachedState", stateCl);
+                Field instF = loaderCl.getDeclaredField("instance");
+                instF.setAccessible(true);
+                while (!phantomRegistryReady && System.currentTimeMillis() < deadline) {
+                    Object loader = instF.get(null);
+                    if (loader != null && Boolean.TRUE.equals(hasReached.invoke(loader, available))) {
+                        try {
+                            List<?> mods = (List<?>) loaderCl.getMethod("getActiveModList").invoke(loader);
+                            StringBuilder ids = new StringBuilder();
+                            for (Object mc : mods) {
+                                if (ids.length() > 0) ids.append(", ");
+                                ids.append(modCl.getMethod("getModId").invoke(mc))
+                                   .append('@').append(modCl.getMethod("getVersion").invoke(mc));
+                            }
+                            LOG.info("phantom.fml: normal-mode FML Loader reached AVAILABLE; active mods="
+                                    + mods.size() + " [" + ids + "]");
+                        } catch (Throwable t2) {
+                            LOG.warn("phantom.fml: active mod list probe failed (swallowed): " + t2);
+                        }
+                        captureExampleModRegistry(cl);
+                        return;
+                    }
+                    try {
+                        Thread.sleep(250L);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                LOG.warn("phantom.fml: normal-mode capture watcher ended before FML AVAILABLE (ready="
+                        + phantomRegistryReady + ")");
+            } catch (Throwable t2) {
+                LOG.warn("phantom.fml: normal-mode capture watcher failed (swallowed)", t2);
+            }
+        }, "phantom-capture-watch");
+        w.setDaemon(true);
+        w.start();
     }
 
     /** MTN-FABRIC-001: ids of the 1.7.10 library mods (the order matches LICENSE: layer first,

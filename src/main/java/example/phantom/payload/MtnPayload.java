@@ -71,6 +71,7 @@ public final class MtnPayload {
         if (Files.isRegularFile(markerFile)) {
             String prev = new String(Files.readAllBytes(markerFile), StandardCharsets.UTF_8);
             if (marker != null && prev != null && prev.equals(marker)) {
+                ensureNativeAliases(dest); // repair aliases on an already-extracted payload (idempotent)
                 return dest; // already extracted for this layer jar (idempotent)
             }
         }
@@ -100,8 +101,48 @@ public final class MtnPayload {
                 }
             }
         }
+        ensureNativeAliases(dest);
         if (marker != null) Files.write(markerFile, marker.getBytes(StandardCharsets.UTF_8));
         return dest;
+    }
+
+    /**
+     * MTN-PAYLOAD-NATIVES-ALIAS: the payload only ships the 64-bit natives
+     * ({@code liblwjgl64.so}, {@code libopenal64.so}, {@code libjinput-linux64.so}), but LWJGL
+     * 2.9.1 / jinput ask the OS loader for the unsuffixed names. Create the non-64 aliases next to
+     * the 64-bit files: symlink (preferred), plain copy fallback. Idempotent and repair-safe: a
+     * correct alias is left alone, a dangling/wrong one is replaced, a regular-file copy is kept.
+     */
+    static void ensureNativeAliases(Path dest) {
+        Path natives = dest.resolve("natives");
+        if (!Files.isDirectory(natives)) return;
+        String[][] aliases = {
+                {"liblwjgl.so", "liblwjgl64.so"},
+                {"libopenal.so", "libopenal64.so"},
+                {"libjinput-linux.so", "libjinput-linux64.so"},
+        };
+        for (String[] a : aliases) {
+            Path alias = natives.resolve(a[0]);
+            Path target = natives.resolve(a[1]);
+            if (!Files.isRegularFile(target)) continue; // no 64-bit native -> nothing to alias
+            try {
+                if (Files.isSymbolicLink(alias)) {
+                    if (a[1].equals(String.valueOf(Files.readSymbolicLink(alias)))) continue;
+                    Files.delete(alias);
+                } else if (Files.isRegularFile(alias) && Files.size(alias) > 0) {
+                    continue; // copy fallback from an earlier run is fine
+                }
+                try {
+                    Files.createSymbolicLink(alias, target.getFileName());
+                    System.out.println("[mtn-payload] natives alias: " + a[0] + " -> " + a[1]);
+                } catch (UnsupportedOperationException | IOException symlinkFailed) {
+                    Files.copy(target, alias, StandardCopyOption.REPLACE_EXISTING);
+                    System.out.println("[mtn-payload] natives alias (copy): " + a[0] + " <- " + a[1]);
+                }
+            } catch (IOException e) {
+                System.out.println("[mtn-payload] natives alias failed: " + a[0] + " (" + e + ")");
+            }
+        }
     }
 
     /** Loose hash of the layer jar (payload identity marker for idempotent re-extraction). */
