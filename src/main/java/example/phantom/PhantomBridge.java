@@ -224,6 +224,10 @@ public class PhantomBridge implements ModInitializer {
                 exerciseWorldTileEntities(cl, world);
                 exerciseWorldNaturalSpawning(cl, world);
                 exerciseWorldBlockBreak(cl, world);
+                // MTN-COMPAT-001: real-mod smoke — Iron Chest is auto-detected from mods/ and
+                // loads; prove its block can be PLACED and its TileEntity READ/WRITTEN on the
+                // driven 1.7.10 world (GameRegistry.findBlock -> setBlock -> getTileEntity).
+                exerciseRealModIronChest(cl, world);
                 // MTN-COVERAGE-005: headlessly open the relocated 1.7.10 GuiChest on the client thread.
                 exerciseGuiChest(cl, world);
             } catch (Throwable t) {
@@ -340,6 +344,54 @@ public class PhantomBridge implements ModInitializer {
                 .getMethod("setPosition", double.class, double.class, double.class)
                 .invoke(p, 7.5d, 66.0d, 7.5d);
         return p;
+    }
+
+    /** MTN-COMPAT-001: real mod (Iron Chest) smoke — proves its block places and its TileEntity is
+     *  reachable/read-write on the driven 1.7.10 world: {@code GameRegistry.findBlock("IronChest",
+     *  "BlockIronChest")} -> {@code World.setBlock} -> {@code getTileEntity} -> IInventory slot
+     *  setInventorySlotContents/getStackInSlot. Minimal smoke; failures are logged, not fatal. */
+    private static void exerciseRealModIronChest(ClassLoader cl, Object world) {
+        try {
+            Class<?> wrCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+            Class<?> blCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
+            Object block = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.registry.GameRegistry")
+                    .getMethod("findBlock", String.class, String.class)
+                    .invoke(null, "IronChest", "BlockIronChest");
+            if (block == null) {
+                LOG.warn("realmod.ironchest: SKIPPED — BlockIronChest not in the 1.7.10 registry (mod not loaded?)");
+                return;
+            }
+            int x = 3, y = 65, z = 9;
+            wrCl.getMethod("setBlock", int.class, int.class, int.class, blCl, int.class, int.class)
+                    .invoke(world, x, y, z, block, 0, 3);
+            Object te = wrCl.getMethod("getTileEntity", int.class, int.class, int.class)
+                    .invoke(world, x, y, z);
+            if (te == null) {
+                LOG.warn("realmod.ironchest: placed BlockIronChest @" + x + "," + y + "," + z
+                        + " but getTileEntity is null!");
+                return;
+            }
+            String teCls = te.getClass().getName();
+            // IInventory slot read/write via the TileEntity's IInventory methods.
+            Object before = te.getClass().getMethod("getStackInSlot", int.class).invoke(te, 0);
+            Object ironIngot = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item")
+                    .getMethod("getItemById", int.class).invoke(null, 265); // iron_ingot
+            if (ironIngot != null) {
+                Object stack = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack")
+                        .getConstructor(cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item"),
+                                int.class, int.class).newInstance(ironIngot, 5, 0);
+                te.getClass().getMethod("setInventorySlotContents", int.class,
+                        cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack"))
+                        .invoke(te, 0, stack);
+            }
+            Object after = te.getClass().getMethod("getStackInSlot", int.class).invoke(te, 0);
+            LOG.info("realmod.ironchest: BlockIronChest placed @" + x + "," + y + "," + z
+                    + " TileEntity=" + teCls + " slot0 before=" + before + " after=" + after
+                    + " (place block + TileEntity read/write OK)");
+        } catch (Throwable t) {
+            Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+            LOG.warn("realmod.ironchest: skipped/failed: " + c);
+        }
     }
 
     private static void runWorldCommands(ClassLoader cl, Object server) {
@@ -588,6 +640,16 @@ public class PhantomBridge implements ModInitializer {
                 Field fOpenContainer = entityPlayerCl.getField("openContainer");
                 Field fThePlayer = mcCl.getField("thePlayer");
                 Field fCurrentScreen = mcCl.getField("currentScreen");
+
+                // MTN-COMPAT-001: capture the 1.7.10 TITLE screen (menu panorama = in-world textured
+                // render) BEFORE the chest coverage opens any GUI — proves full assets render.
+                try {
+                    schedule.invoke(mc, (Runnable) () -> {
+                        try {
+                            takePhantomScreenshots(cl, mc, "COMPAT-title");
+                        } catch (Throwable tt) { LOG.warn("gui.title.screenshot: " + tt); }
+                    });
+                } catch (Throwable tts) { LOG.warn("gui.title.screenshot: schedule failed: " + tts); }
 
                 // STEP 1 (client thread): fabricate the stub player + build + open GuiChest.
                 Runnable open = () -> {

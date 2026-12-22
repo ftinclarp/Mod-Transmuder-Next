@@ -74,6 +74,16 @@ public final class MtnPayload {
                 return dest; // already extracted for this layer jar (idempotent)
             }
         }
+        // Marker mismatch or absent -> CLEAN re-extract (BREAK-PROOF B): a previous layer jar's
+        // extracted payload must never mask a missing mtn_payload/1.7.10 in the current jar.
+        if (Files.isDirectory(dest)) {
+            try (java.util.stream.Stream<Path> walk = Files.walk(dest)) {
+                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                    try { Files.delete(p); } catch (IOException ignored) { }
+                });
+            }
+        }
+        Files.createDirectories(dest);
         try (JarFile jf = new JarFile(layerJar.toFile())) {
             Enumeration<JarEntry> en = jf.entries();
             String prefix = "mtn_payload/1.7.10/";
@@ -164,9 +174,15 @@ public final class MtnPayload {
             return null;
         }
         if (hasFabric && !hasMcMod && !hasTarget) return null;                    // Fabric mod
-        if (hasMcMod && (mcVersion == null || mcVersion.equals("1.7.10"))) {
+        // MTN-COMPAT-001: real 1.7.10 mod jars built by ForgeGradle keep "${minecraftVersion}"
+        // unsubstituted in mcmod.info (or carry a concrete "1.7.10"); both are 1.7.10 candidates.
+        boolean mcOk = mcVersion == null || mcVersion.equals("1.7.10") || mcVersion.contains("${");
+        if (hasMcMod && mcOk) {
             if (hasFabric && !hasTarget) return null;                              // both -> Fabric-only
-            return "mcmod.info (mcversion=" + (mcVersion == null ? "absent" : mcVersion) + "/1.7.10) runtime mod";
+            String note = mcVersion == null ? "absent"
+                    : (mcVersion.contains("${") ? "placeholder(" + mcVersion + "), assume 1.7.10 (warn)"
+                    : mcVersion);
+            return "mcmod.info (mcversion=" + note + ") runtime mod";
         }
         if (hasTarget) return "META-INF/mtn-runtime.properties target=1.7.10 runtime mod";
         if (relocatedClasses) return "relocated mtn/* classes, no metadata (runtime mod, warning)";

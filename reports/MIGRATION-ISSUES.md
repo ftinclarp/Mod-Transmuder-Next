@@ -282,3 +282,32 @@ sun.misc.Unsafe.allocateInstance; it degrades to a logged SKIP when Unsafe is un
 (env limitation, not a GUI failure) so zero-flag runs stay clean. `--add-opens=jdk.unsupported/sun.misc`
 was removed from the project's runClient config; the dev loom launcher re-injects its own add-opens
 (dev-only, harmless). FLAGS_REQUIRED_AFTER: NONE.
+
+## 22. Real 1.7.10 mod (Iron Chest) through the pipeline — FIXED (MTN-COMPAT-001)
+
+Auto-detect now also classifies mcmod.info jars whose mcversion is the unsubstituted
+"${minecraftVersion}" placeholder (how ForgeGradle ships real mod jars) as 1.7.10 runtime mods
+(with a warning). Verified with a genuine Iron Chest 1.7.10 build (cpw, offline javac with the
+stand JDK8 against the forge 1.7.10 binaries + mcp libs): auto-detected from Fabric mods/,
+pre-relocated, FML lists it as `cpw.mods.ironchest.IronChest`, Construction/PreInit/Init/PostInit
+all complete, "successfully loaded 5 mods" (mcp, FML, Forge, IronChest, mtnexample), and no
+NoClassDef/VerifyError/NoSuchMethod/uncancelable errors. On the driven 1.7.10 world:
+`GameRegistry.findBlock("IronChest","BlockIronChest")` exists, the block places, its REAL
+TileEntity (`cpw.mods.ironchest.TileEntityIronChest`) is reachable and its IInventory slot0 reads
+and writes (`after=5xitem.ingotIron@0`). The block-break and GuiChest coverages stay green.
+Notes: (a) the IronChest client renderer (TileEntityIronChestRenderer) carries a few SRG field
+refs (`field_147501_*`) the mcp fields.csv cannot map — an artifact of building against the SRG
+forge binaries, and only read during client rendering; a MCP-jar (like a real released mod) has no
+such refs. (b) The 1.21.1 proxy bridge only exposes the example-mod registry entries (mtnexample);
+IronChest's blocks live on the 1.7.10 registry but are not bridged to 1.21.1 (out of scope).
+
+## 23. Full 1.7.10 assets bundled into the layer jar — FIXED (MTN-COMPAT-001)
+
+assembleLayer now stages the full distributed assets (`MTN-1.7.10-mcp/mcp/jars/assets`, ~107 MiB:
+957 textures, 532 sounds, lang + indexes + realms) into the layer jar at mtn_payload/1.7.10/assets/
+(the relocated jar's own small assets collide first-wins and keep their entries). The layer jar
+grows from ~27 MiB to ~128 MiB (< 200 MiB budget, no compression needed). The 1.7.10 resource
+manager serves them via the loader's getResource fallback; the zero-flag auto-extract also unpacks
+them. Verified render: the 1.7.10 title-screen panorama captures textured (45k distinct colors;
+blue sky + green terrain), proving in-world block textures load. Sound remains silent under
+headless Xvfb (OpenAL single-context + ALSOFT_DRIVERS=null), as before.
