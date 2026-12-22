@@ -46,8 +46,14 @@ public final class PhantomSelftest implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         if (!Boolean.parseBoolean(System.getProperty("phantom.selftest", "false"))) return;
+        // MTN-COMPAT-002-A BREAK-PROOF: -Dphantom.breakproof=true flips the IronChest assertions so
+        // a run WITHOUT ironchest-1.7.10.jar in mods/ verifies that removing the mod removes its
+        // 1.21.1 ids (and mtnexample stays). The normal run (breakproof unset) asserts presence.
+        brokenMode = Boolean.parseBoolean(System.getProperty("phantom.breakproof", "false"));
         register();
     }
+
+    private static boolean brokenMode = false;
 
     private static void register() {
         final long startMs = System.currentTimeMillis();
@@ -126,9 +132,10 @@ public final class PhantomSelftest implements ClientModInitializer {
 
     private static void runAll(MinecraftClient mc) {
         LOG.info("phantom.selftest: ===== assert (a) registry round-trip + block properties =====");
-        Identifier myblock = Identifier.of("mtn_example", "myblock");
-        Identifier mychest = Identifier.of("mtn_example", "mychest_block");
-        Identifier myitem = Identifier.of("mtn_example", "myitem");
+        Identifier myblock = Identifier.of("mtnexample", "myblock");
+        Identifier mychest = Identifier.of("mtnexample", "mychest_block");
+        Identifier myitem = Identifier.of("mtnexample", "myitem");
+        Identifier icBlock = Identifier.of("ironchest", "blockironchest");
 
         // (a) registry membership + id round-trip
         checkE("registry.block.myblock", "the bridge did not register the myblock proxy block",
@@ -141,6 +148,34 @@ public final class PhantomSelftest implements ClientModInitializer {
                 () -> myblock.equals(Registries.BLOCK.getId(Registries.BLOCK.get(myblock))));
         checkE("registry.item.myitem.roundtrip", "the getId()/get(pid) pair does not round-trip (wrong registry entry)",
                 () -> myitem.equals(Registries.ITEM.getId(Registries.ITEM.get(myitem))));
+
+        // (a.2) MTN-COMPAT-002-A generic auto-bridge: every loaded 1.7.10 mod's registry content is
+        // bridged under its own modid — mtnexample:* still present, and IronChest appears too.
+        boolean icBlockPresent = hasAnyInNamespace(Registries.BLOCK, "ironchest");
+        boolean icItemPresent = hasAnyInNamespace(Registries.ITEM, "ironchest");
+        if (brokenMode) {
+            // BREAK-PROOF: this run has NO ironchest jar in mods/ — its ids must be gone in 1.21.1.
+            check("breakproof.ironchest.block_absent", "removing ironchest-1.7.10.jar from mods/ did NOT "
+                            + "remove its 1.21.1 block ids (the bridge must follow the 1.7.10 registry)",
+                    !icBlockPresent, "ironchest-namespace BLOCK ids present=" + namespaceIds(Registries.BLOCK, "ironchest"));
+            check("breakproof.ironchest.item_absent", "removing ironchest-1.7.10.jar from mods/ did NOT "
+                            + "remove its 1.21.1 item ids",
+                    !icItemPresent, "ironchest-namespace ITEM ids present=" + namespaceIds(Registries.ITEM, "ironchest"));
+            checkE("breakproof.mtnexample.still_present", "mtnexample must still be bridged when ironchest is removed",
+                    () -> Registries.BLOCK.containsId(myblock) && Registries.ITEM.containsId(myitem));
+        } else {
+            check("registry.block.ironchest.namespace", "the generic 1.7.10 registry scan did not capture "
+                            + "IronChest's block (only ExampleMod was bridged before MTN-COMPAT-002)",
+                    icBlockPresent, "ironchest-namespace BLOCK ids=" + namespaceIds(Registries.BLOCK, "ironchest"));
+            checkE("registry.block.ironchest.blockironchest", "the bridge did not register the IronChest block proxy",
+                    () -> Registries.BLOCK.containsId(icBlock));
+            checkE("registry.item.ironchest.blockironchest", "the BlockItem for the IronChest block was not bridged",
+                    () -> Registries.ITEM.containsId(icBlock));
+            check("registry.item.ironchest.upgrade", "no IronChest upgrade item was bridged",
+                    icItemPresent, "ironchest-namespace ITEM ids=" + namespaceIds(Registries.ITEM, "ironchest"));
+            checkE("registry.block.ironchest.roundtrip", "the getId()/get(pid) pair does not round-trip for the IronChest block",
+                    () -> icBlock.equals(Registries.BLOCK.getId(Registries.BLOCK.get(icBlock))));
+        }
 
         // (a) block properties — hardness/resistance/mapColor crossing the 1.7.10 -> 1.21.1 bridge
         Block bMy = Registries.BLOCK.get(myblock);
@@ -188,7 +223,8 @@ public final class PhantomSelftest implements ClientModInitializer {
                 () -> containsId(ingredients, myitem));
         checkE("tabs.search.contains_all",
                 "registered items do not surface in the Search tab (registry-level problem)",
-                () -> containsId(search, myblock) && containsId(search, mychest) && containsId(search, myitem));
+                () -> containsId(search, myblock) && containsId(search, mychest) && containsId(search, myitem)
+                        && (!icBlockPresent || containsId(search, icBlock)));
 
         // (c) world placement readback == expected id — authoritative SERVER world (no chat/network race)
         LOG.info("phantom.selftest: ===== assert (c) world placement readback =====");
@@ -199,7 +235,7 @@ public final class PhantomSelftest implements ClientModInitializer {
         if (dsx == 0 && dsz == 0) dsz = 1;
         BlockPos base = mc.player.getBlockPos();
         int[] fwd = { 3, 5, 7 };
-        String[] ids = { "mtn_example:myblock", "mtn_example:mychest_block", "mtn_example:mychest_block" };
+        String[] ids = { "mtnexample:myblock", "mtnexample:mychest_block", "mtnexample:mychest_block" };
         for (int i = 0; i < 3; i++) {
             BlockPos p = base.add(dsx * fwd[i], 0, dsz * fwd[i]);
             int topY = serverWorld.getTopY(Heightmap.Type.MOTION_BLOCKING, p.getX(), p.getZ());
@@ -221,7 +257,7 @@ public final class PhantomSelftest implements ClientModInitializer {
         Item item = Registries.ITEM.get(myitem);
         mc.player.setStackInHand(Hand.MAIN_HAND, new ItemStack(item));
         ItemStack hand = mc.player.getMainHandStack();
-        check("hand.myitem.id", "the item in the main hand is not the bridged mtn_example:myitem",
+        check("hand.myitem.id", "the item in the main hand is not the bridged mtnexample:myitem",
                 !hand.isEmpty() && myitem.equals(Registries.ITEM.getId(hand.getItem()))
                         && hand.getItem() == item,
                 "hand=" + Registries.ITEM.getId(hand.getItem()) + " x" + hand.getCount() + " empty=" + hand.isEmpty());
@@ -244,5 +280,25 @@ public final class PhantomSelftest implements ClientModInitializer {
             if (id.equals(Registries.ITEM.getId(s.getItem()))) return true;
         }
         return false;
+    }
+
+    /** Any id registered under a given namespace (generic auto-bridge probe). */
+    private static boolean hasAnyInNamespace(net.minecraft.registry.Registry<?> reg, String ns) {
+        for (Identifier id : reg.getIds()) {
+            if (ns.equals(id.getNamespace())) return true;
+        }
+        return false;
+    }
+
+    /** Comma-joined ids under a namespace (for the report / BREAK-PROOF evidence). */
+    private static String namespaceIds(net.minecraft.registry.Registry<?> reg, String ns) {
+        StringBuilder sb = new StringBuilder();
+        for (Identifier id : reg.getIds()) {
+            if (ns.equals(id.getNamespace())) {
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(id);
+            }
+        }
+        return sb.toString();
     }
 }

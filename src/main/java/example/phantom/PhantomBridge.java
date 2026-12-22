@@ -24,11 +24,13 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Optional;
+import java.util.Set;
 
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
@@ -48,6 +50,9 @@ public class PhantomBridge implements ModInitializer {
      *  (filled by the headless runtimeOnly boot, read by the Fabric proxy registration). */
     private static final List<Object[]> phantomRegistryFacts = new ArrayList<>();
     private static volatile boolean phantomRegistryReady = false;
+    /** MTN-COMPAT-002: 1.7.10 registry names already captured as blocks (modid:name), so their
+     *  ItemBlock counterparts in the item registry are not re-bridged as separate items. */
+    private static final Set<String> seenBlockRegistryNames = new HashSet<>();
     /** Seconds to wait for the phantom 1.7.10 side to reach FML LoadComplete + registry capture
      *  before registering 1.21.1 proxies. Bounded so a slow/failed phantom boot never blocks the
      *  Fabric client startup indefinitely. */
@@ -1196,19 +1201,25 @@ public class PhantomBridge implements ModInitializer {
                 LOG.error("phantom.launch: PhantomLaunchLoader not on the phantom URL set - the MTN-transformer-1.7.10 jar supplies it (check -Dphantom.extraJars)", e);
                 return;
             }
-            // FORGE-004: -Dphantom.showWindow skips the T-6.A hide-mapRaised intercept so the phantom
-            // 1.7.10 window is actually MAPPED+visible on :0 (manual "touch the mod" runs); default
-            // (MTN-PAYLOAD-001: zero-flag launch shows the window like stock 1.7.10) is true, and
-            // -Dphantom.showWindow=false hides it (headless).
-            boolean showWindow = "true".equalsIgnoreCase(System.getProperty("phantom.showWindow", "true"));
+            // MTN-COMPAT-002-C: NO 1.7.10 window by default. showWindow=false -> the 1.7.10 thread
+            // runs a headless minimal boot (FML lifecycle + registry capture + [world driver]), so
+            // a window / JAWt / LWJGL2 render is never created. A real 1.7.10 window is only opened
+            // on explicit -Dphantom.showWindow=true (or implicitly for -Dphantom.world runs, which
+            // need the client to reach the menu; automated runs always do that under an Xvfb).
+            boolean showWindow = "true".equalsIgnoreCase(System.getProperty("phantom.showWindow", "false"));
             boolean hideMap = !showWindow;
             // RUNTIME-001 STEP 2: headless runtime mode (FML lifecycle + registry capture, then
             // stop before the client render loop/menu -- no window, no LWJGL2 render, no sound).
             boolean runtimeOnly = "true".equalsIgnoreCase(System.getProperty("phantom.runtimeOnly", "false"));
+            boolean worldEnabled = !System.getProperty("phantom.world", "").isEmpty();
+            boolean clientBoot = !runtimeOnly && (showWindow || worldEnabled);
             LOG.info("phantom.window: showWindow=" + showWindow
-                    + " (hideMap=" + hideMap + "; default window shown, -Dphantom.showWindow=false hides it)");
+                    + " (hideMap=" + hideMap + "; default NO 1.7.10 window — explicit "
+                    + "-Dphantom.showWindow=true or a -Dphantom.world run opens the full client)");
             LOG.info("phantom.runtimeOnly: " + runtimeOnly
                     + " (true=headless FML load to LoadComplete + registry capture + 1.21.1 proxy registration, then stop)");
+            LOG.info("phantom.boot: clientBoot=" + clientBoot
+                    + " (full 1.7.10 client/window) vs headless minimal boot (default)");
 
             Constructor<?> pllCtor = loaderClazz.getConstructor(
                     URL[].class, boolean.class, boolean.class, URL[].class, String.class);
@@ -1408,12 +1419,10 @@ public class PhantomBridge implements ModInitializer {
             Thread t = new Thread(() -> {
                 Thread.currentThread().setContextClassLoader(cl);
                 try {
-                    if (runtimeOnly) {
-                        headlessFmlBoot(cl);
-                    } else {
+                    if (clientBoot) {
                         Class<?> start = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.main.Main");
                         Method main = start.getMethod("main", String[].class);
-                        LOG.info("phantom.bootstrap: invoking Main.main via reflection");
+                        LOG.info("phantom.bootstrap: invoking Main.main via reflection (windowed 1.7.10 client)");
                         main.invoke(null, (Object) new String[]{
                             "--username", "Phantom", "--accessToken", "0",
                             "--version", "1.7.10",
@@ -1421,20 +1430,41 @@ public class PhantomBridge implements ModInitializer {
                             "--assetsDir", assets,
                             "--assetIndex", "1.7.10",
                             "--userProperties", "{}"});
+                    } else {
+                        // MTN-COMPAT-002-B/C: default auto-launch + -Dphantom.runtimeOnly run the
+                        // 1.7.10 side headless — no LWJGL2 Sys.<clinit> / JAWt / window at all. Keep
+                        // AWT out of FML init so mods that poke java.awt get a headless toolkit.
+                        System.setProperty("java.awt.headless", "true");
+                        LOG.info("phantom.bootstrap: headless minimal boot (FML lifecycle + registry capture, no 1.7.10 window)");
+                        headlessFmlBoot(cl);
                     }
                 } catch (Throwable t2) {
-                    LOG.error("phantom thread threw", t2);
+                    Throwable c = (t2 instanceof java.lang.reflect.InvocationTargetException && t2.getCause() != null) ? t2.getCause() : t2;
+                    if (isJawtUnsatisfiedLinkError(c)) {
+                        // MTN-COMPAT-002-B: Microsoft bundled JDKs ship a truncated libjawt.so (no
+                        // SUNWprivate_1.1), so LWJGL2's Sys.<clinit> dies with UnsatisfiedLinkError.
+                        // Emit an ACTIONABLE message instead of the confusing silent
+                        // "capture not ready within 60s" (which previously made proxies silently
+                        // disappear).
+                        LOG.error("phantom.bootstrap: LWJGL2 could not load libjawt.so (SUNWprivate_1.1) under this JDK ("
+                                + System.getProperty("java.vendor") + " " + System.getProperty("java.version") + ")");
+                        LOG.error("phantom.bootstrap: ACTION: switch this instance's Java to a system OpenJDK 21 "
+                                + "(e.g. /usr/lib/jvm/java-21-openjdk/bin/java in the launcher instance settings) "
+                                + "and relaunch. The default headless mode (no -Dphantom.showWindow) needs no window/JAWt at all.");
+                        LOG.error("phantom.bootstrap: 1.21.1 proxies NOT registered (JDK jawt issue, not a bridge bug).");
+                    } else {
+                        LOG.error("phantom thread threw", t2);
+                    }
                 }
             }, "phantom-1.7.10");
             t.setDaemon(true);
             t.start();
 
-            // MTN-PAYLOAD-NATIVES-ALIAS follow-up: in normal (windowed) client mode the phantom
-            // thread runs the real 1.7.10 Minecraft.main -> FML loads mods through the client
-            // startGame path, so headlessFmlBoot (and its capture) is never invoked. Watch the
+            // MTN-PAYLOAD-NATIVES-ALIAS follow-up / MTN-COMPAT-002-A: only the windowed client boot
+            // needs this watcher (headlessFmlBoot captures inline in its finally). Watch the
             // phantom-CL FML Loader for AVAILABLE, log the active mod list, then capture registry
             // facts for the 1.21.1 proxy registration that waits below.
-            if (!runtimeOnly) {
+            if (clientBoot) {
                 armNormalModeCapture(cl);
             }
 
@@ -1492,7 +1522,8 @@ public class PhantomBridge implements ModInitializer {
                 LOG.error("phantom.proxy: phantom registry capture not ready within "
                         + CAPTURE_WAIT_SECONDS + "s (ready=" + phantomRegistryReady
                         + " size=" + phantomRegistryFacts.size()
-                        + "); 1.21.1 proxies NOT registered. /give for mtn_example:* will not resolve.");
+                        + "); 1.21.1 proxies NOT registered: /give for the bridged 1.7.10 mod ids "
+                        + "(e.g. ironchest:*, mtnexample:*) will not resolve.");
             }
         } catch (Exception e) {
             LOG.error("phantom setup failed", e);
@@ -1516,11 +1547,12 @@ public class PhantomBridge implements ModInitializer {
         return phantomRegistryReady;
     }
 
-    /** Normal client mode: poll the phantom-CL FML Loader until it reaches AVAILABLE, then log the
-     *  active mod list and capture the ExampleMod registry facts (the runtimeOnly path captures in
-     *  {@link #headlessFmlBoot}'s finally instead). Reads the Loader's private {@code instance}
-     *  field directly so the watcher never constructs a Loader before the phantom thread does.
-     *  Daemon; bounded by {@link #CAPTURE_WAIT_SECONDS}; armed once, only when !runtimeOnly. */
+    /** Windowed client mode (MTN-PAYLOAD-NATIVES-ALIAS / MTN-COMPAT-002-A): poll the phantom-CL FML
+     *  Loader until it reaches AVAILABLE, then log the active mod list and capture the generic
+     *  registry facts (the headless path captures in {@link #headlessFmlBoot}'s finally instead).
+     *  Reads the Loader's private {@code instance} field directly so the watcher never constructs a
+     *  Loader before the phantom thread does. Daemon; bounded by {@link #CAPTURE_WAIT_SECONDS};
+     *  armed once, only when the full client boots. */
     private static void armNormalModeCapture(final URLClassLoader cl) {
         Thread w = new Thread(() -> {
             Thread.currentThread().setContextClassLoader(cl);
@@ -1549,7 +1581,7 @@ public class PhantomBridge implements ModInitializer {
                         } catch (Throwable t2) {
                             LOG.warn("phantom.fml: active mod list probe failed (swallowed): " + t2);
                         }
-                        captureExampleModRegistry(cl);
+                        captureModRegistry(cl);
                         return;
                     }
                     try {
@@ -1804,94 +1836,106 @@ public class PhantomBridge implements ModInitializer {
         } catch (Throwable t) {
             LOG.error("phantom.runtimeOnly: headless FML boot failed", t);
         } finally {
-            // Capture the mod's registry facts (names + ids) that preInit already registered —
+            // Capture the mods' registry facts (names + ids) that preInit already registered —
             // even when a later phase threw, so the report/1.21.1 proxies still get real data.
-            captureExampleModRegistry(cl);
+            captureModRegistry(cl);
             LOG.info("phantom.runtimeOnly: headless boot done — no window/render/sound created; thread ends (host client keeps the JVM alive)");
         }
     }
 
-    /** Read ExampleMod's MY_BLOCK / MY_CHEST_BLOCK / MY_ITEM from the phantom CL + the vanilla
-     *  Block.blockRegistry / Item.itemsList / GameData registries; store compact facts and log a
-     *  summary (names + ids). Best-effort per field (swallow). */
-    private static void captureExampleModRegistry(URLClassLoader cl) {
+    /** MTN-COMPAT-002-A: generic capture of ALL 1.7.10 mod registry content. Scans
+     *  Block.blockRegistry and Item.itemRegistry (Forge 1.7.10 FMLControlledNamespacedRegistry) for
+     *  every entry a loaded 1.7.10 mod registered, drops the vanilla 1.7.10 entries (minecraft: /
+     *  mcp:), namespaces each fact by its modid, and stores compact facts for the 1.21.1 proxy
+     *  registration. No hardcoded mod names — whatever mcmod.info-staged mods FML actually loaded
+     *  (mtnexample, IronChest, ...) is what shows up. Best-effort per entry (swallow). */
+    private static void captureModRegistry(URLClassLoader cl) {
+        synchronized (seenBlockRegistryNames) { seenBlockRegistryNames.clear(); }
+        synchronized (phantomRegistryFacts) { phantomRegistryFacts.clear(); }
         try {
-            Class<?> exMod = cl.loadClass("com.mtn.example.ExampleMod");
-            capturePhantomObject(cl, exMod, "MY_BLOCK", true);
-            capturePhantomObject(cl, exMod, "MY_CHEST_BLOCK", true);
-            capturePhantomObject(cl, exMod, "MY_ITEM", false);
-            // Direct vanilla-registry evidence for the report: Block.blockRegistry /
-            // Item.itemRegistry (both are GameData's FMLControlledNamespacedRegistry in Forge 1.7.10).
-            try {
-                Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
-                Object br = blockCl.getField("blockRegistry").get(null);
-                Class<?> itemCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item");
-                Object ir = itemCl.getField("itemRegistry").get(null);
-                String[] probes = { "MY_BLOCK", "MY_CHEST_BLOCK" };
-                for (String f : probes) {
-                    Object obj = exMod.getField(f).get(null);
-                    Object bname = br.getClass().getMethod("getNameForObject", Object.class).invoke(br, obj);
-                    Object bid = br.getClass().getMethod("getIDForObject", Object.class).invoke(br, obj);
-                    Object back = br.getClass().getMethod("getObjectById", Integer.TYPE).invoke(br, bid);
-                    LOG.info("phantom.registry: Block.blockRegistry[ " + bname + " ] id=" + bid
-                            + " (blockRegistry contains object " + (obj != null)
-                            + ", getObjectById(id)==field " + (back == obj) + ")");
-                }
-                Object item = exMod.getField("MY_ITEM").get(null);
-                Object iid = itemRegistryId(cl, item);
-                Object iback = ir.getClass().getMethod("getObjectById", Integer.TYPE).invoke(ir, iid);
-                LOG.info("phantom.registry: Item.itemRegistry[" + iid + "] getObjectById(id)==MY_ITEM="
-                        + (iback == item) + " name=" + ir.getClass().getMethod("getNameForObject", Object.class).invoke(ir, item));
-            } catch (Throwable t) {
-                LOG.warn("phantom.registry: direct Block.blockRegistry/Item.itemRegistry probe failed (swallowed): " + t);
-            }
+            captureFromRegistry(cl, true);   // blocks (their ItemBlock entries deduped by name)
+            captureFromRegistry(cl, false);  // items (registered blocks skipped by name)
             phantomRegistryReady = true;
-            LOG.info("phantom.registry: captured " + phantomRegistryFacts.size() + " ExampleMod registry fact(s) from the phantom 1.7.10 side");
+            LOG.info("phantom.registry: captured " + phantomRegistryFacts.size()
+                    + " non-vanilla 1.7.10 registry fact(s) from the phantom side");
         } catch (Throwable t) {
-            LOG.warn("phantom.registry: ExampleMod registry capture failed (swallowed)", t);
+            LOG.warn("phantom.registry: generic registry capture failed (swallowed)", t);
         }
     }
 
-    private static Object itemRegistryId(URLClassLoader cl, Object item) throws Exception {
-        Class<?> gd = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.registry.GameData");
-        Object reg = gd.getMethod("getItemRegistry").invoke(null);
-        return reg.getClass().getMethod("getIDForObject", Object.class).invoke(reg, item);
-    }
-
-    private static void capturePhantomObject(URLClassLoader cl, Class<?> exMod, String fieldName, boolean isBlock) {
+    /** Scan one 1.7.10 namespaced registry (Block.blockRegistry / Item.itemRegistry) and record a
+     *  compact fact per non-vanilla entry. Fact layout:
+     *   block: {true, modid, shortName, id, fullName, unloc, hardness, resistance, light, material}
+     *   item : {false, modid, shortName, id, fullName, unloc, maxStack} */
+    private static void captureFromRegistry(URLClassLoader cl, boolean isBlock) {
         try {
-            Object obj = exMod.getField(fieldName).get(null);
-            if (obj == null) {
-                LOG.warn("phantom.registry: " + fieldName + " static field is null");
-                return;
-            }
-            Class<?> gd = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.registry.GameData");
-            Object reg = gd.getMethod(isBlock ? "getBlockRegistry" : "getItemRegistry").invoke(null);
-            Object getter = reg.getClass().getMethod("getIDForObject", Object.class).invoke(reg, obj);
-            int id = ((Number) getter).intValue();
-            String name = String.valueOf(reg.getClass().getMethod("getNameForObject", Object.class).invoke(reg, obj));
-            String unloc = String.valueOf(obj.getClass().getMethod("getUnlocalizedName").invoke(obj));
-            if (isBlock) {
-                float hardness = fieldFloat(clientSafeHardness(cl, obj), "blockHardness", obj);
-                float resistance = clientSafeExplosionResistance(cl, obj);
-                int light = 0;
-                try { light = ((Number) obj.getClass().getMethod("getLightValue").invoke(obj)).intValue(); } catch (Throwable t2) { }
-                String material = phantomMaterialName(cl, obj);
-                Object[] facts = new Object[]{ true, fieldName, id, name, unloc, hardness, resistance, light, material };
-                synchronized (phantomRegistryFacts) { phantomRegistryFacts.add(facts); }
-                LOG.info("phantom.registry: " + fieldName + " id=" + id + " name=" + name
-                        + " unlocalized=" + unloc + " hardness=" + hardness + " resistance=" + resistance
-                        + " light=" + light + " material=" + material);
-            } else {
-                int maxStack = 0;
-                try { maxStack = ((Number) obj.getClass().getMethod("getItemStackLimit").invoke(obj)).intValue(); } catch (Throwable t2) { }
-                Object[] facts = new Object[]{ false, fieldName, id, name, unloc, maxStack };
-                synchronized (phantomRegistryFacts) { phantomRegistryFacts.add(facts); }
-                LOG.info("phantom.registry: " + fieldName + " id=" + id + " name=" + name
-                        + " unlocalized=" + unloc + " maxStack=" + maxStack);
+            Class<?> regNsCl = cl.loadClass(isBlock
+                    ? "mtn.minecraft_layer.net.minecraft.block.Block"
+                    : "mtn.minecraft_layer.net.minecraft.item.Item");
+            Object reg = regNsCl.getField(isBlock ? "blockRegistry" : "itemRegistry").get(null);
+            Set<?> keys = (Set<?>) reg.getClass().getMethod("getKeys").invoke(reg);
+            if (keys == null) return;
+            for (Object key : keys) {
+                try {
+                    Object obj = reg.getClass().getMethod("getObject", Object.class).invoke(reg, key);
+                    if (obj == null) continue;
+                    Object nm = reg.getClass().getMethod("getNameForObject", Object.class).invoke(reg, obj);
+                    String full = String.valueOf(nm == null ? key : nm);
+                    if (full.isEmpty()) continue;
+                    String[] split = full.split(":", 2);
+                    String modid = split.length == 2 && !split[0].isEmpty() ? split[0] : "minecraft";
+                    String shortName = split.length == 2 ? split[1] : full;
+                    if ("minecraft".equalsIgnoreCase(modid) || "mcp".equalsIgnoreCase(modid)) continue;
+                    String sModid = sanitize(modid);
+                    String sShort = sanitize(shortName);
+                    if (sModid.isEmpty() || sShort.isEmpty()) continue;
+                    String dedupeKey = sModid + ":" + sShort;
+                    if (!isBlock) {
+                        synchronized (seenBlockRegistryNames) {
+                            if (seenBlockRegistryNames.contains(dedupeKey)) continue; // ItemBlock
+                        }
+                    }
+                    Number idN = (Number) reg.getClass().getMethod("getIDForObject", Object.class).invoke(reg, obj);
+                    int id = idN == null ? -1 : idN.intValue();
+                    String unloc = safeUnlocalizedName(obj, sShort);
+                    if (isBlock) {
+                        float hardness = fieldFloat(clientSafeHardness(cl, obj), "blockHardness", obj);
+                        float resistance = clientSafeExplosionResistance(cl, obj);
+                        int light = 0;
+                        try { light = ((Number) obj.getClass().getMethod("getLightValue").invoke(obj)).intValue(); } catch (Throwable t2) { }
+                        String material = phantomMaterialName(cl, obj);
+                        Object[] facts = new Object[]{ true, sModid, sShort, id, full, unloc, hardness, resistance, light, material };
+                        synchronized (phantomRegistryFacts) { phantomRegistryFacts.add(facts); }
+                        synchronized (seenBlockRegistryNames) { seenBlockRegistryNames.add(dedupeKey); }
+                        LOG.info("phantom.registry: block " + sModid + ":" + sShort + " id=" + id
+                                + " full=" + full + " unlocalized=" + unloc + " hardness=" + hardness
+                                + " resistance=" + resistance + " light=" + light + " material=" + material);
+                    } else {
+                        int maxStack = 0;
+                        try { maxStack = ((Number) obj.getClass().getMethod("getItemStackLimit").invoke(obj)).intValue(); } catch (Throwable t2) { }
+                        Object[] facts = new Object[]{ false, sModid, sShort, id, full, unloc, maxStack };
+                        synchronized (phantomRegistryFacts) { phantomRegistryFacts.add(facts); }
+                        LOG.info("phantom.registry: item " + sModid + ":" + sShort + " id=" + id
+                                + " full=" + full + " unlocalized=" + unloc + " maxStack=" + maxStack);
+                    }
+                } catch (Throwable t) {
+                    LOG.warn("phantom.registry: " + (isBlock ? "block" : "item") + " entry "
+                            + key + " capture failed (swallowed): " + t);
+                }
             }
         } catch (Throwable t) {
-            LOG.warn("phantom.registry: " + fieldName + " capture failed (swallowed): " + t);
+            LOG.warn("phantom.registry: " + (isBlock ? "Block.blockRegistry" : "Item.itemRegistry")
+                    + " scan failed (swallowed): " + t);
+        }
+    }
+
+    private static String safeUnlocalizedName(Object obj, String fallback) {
+        try {
+            Object u = obj.getClass().getMethod("getUnlocalizedName").invoke(obj);
+            String s = String.valueOf(u);
+            return (s == null || s.isEmpty() || "null".equals(s)) ? fallback : s;
+        } catch (Throwable t) {
+            return fallback;
         }
     }
 
@@ -1945,25 +1989,28 @@ public class PhantomBridge implements ModInitializer {
         }
     }
 
-    /** RUNTIME-001 STEP 3: read the captured phantom 1.7.10 facts and register proxy Block(s)/
-     *  Item(s) on the 1.21.1 side under a dedicated mtn_example namespace, carrying over basic
-     *  properties (hardness/resistance/light/material color). Textures/models/block-shapes are NOT
-     *  part of this task. */
+    /** RUNTIME-001 STEP 3 / MTN-COMPAT-002-A: read the captured phantom 1.7.10 facts and register a
+     *  proxy Block (with its BlockItem) / Item on the 1.21.1 side, namespaced by each fact's 1.7.10
+     *  modid (e.g. ironchest:blockironchest, mtnexample:myblock) — no hardcoded "mtn_example", no
+     *  hardcoded mod names. Metadata sub-variants are NOT expanded (one proxy per 1.7.10 registry
+     *  entry, collapses to the default state — documented) and textures/models are placeholder
+     *  defaults (missing-texture model, no crash). Blocks go to BUILDING_BLOCKS, items to
+     *  INGREDIENTS. */
     private static void registerFabricProxies(URLClassLoader cl) {
         synchronized (phantomRegistryFacts) {
             for (Object[] facts : phantomRegistryFacts) {
                 try {
                     boolean isBlock = (Boolean) facts[0];
-                    String fieldName = (String) facts[1];
-                    Number id = (Number) facts[2];
-                    String regName = (String) facts[3];
-                    String shortName = sanitizeName(regName);
-                    Identifier pid = Identifier.of("mtn_example", shortName);
+                    String modid = (String) facts[1];
+                    String shortName = (String) facts[2];
+                    Number id = (Number) facts[3];
+                    String regName = (String) facts[4];
+                    Identifier pid = Identifier.of(modid, shortName);
                     if (isBlock) {
-                        float hardness = ((Number) facts[5]).floatValue();
-                        float resistance = ((Number) facts[6]).floatValue();
-                        int light = ((Number) facts[7]).intValue();
-                        String material = (String) facts[8];
+                        float hardness = ((Number) facts[6]).floatValue();
+                        float resistance = ((Number) facts[7]).floatValue();
+                        int light = ((Number) facts[8]).intValue();
+                        String material = (String) facts[9];
                         MapColor color = fabricMapColor(material);
                         AbstractBlock.Settings bs = AbstractBlock.Settings.create()
                                 .mapColor(color)
@@ -1977,8 +2024,8 @@ public class PhantomBridge implements ModInitializer {
                         ItemGroupEvents.modifyEntriesEvent(ItemGroups.BUILDING_BLOCKS)
                                 .register(content -> content.add(proxyItem));
                         Block got = Registries.BLOCK.get(pid);
-                        LOG.info("phantom.proxy: registered 1.21.1 block mtn_example:" + shortName
-                                + " <- phantom id=" + id + " regName='"+ regName + "' (from " + fieldName
+                        LOG.info("phantom.proxy: registered 1.21.1 block " + pid
+                                + " <- phantom id=" + id + " regName='" + regName
                                 + "); hardness=" + hardness + " resistance=" + resistance + " light=" + light
                                 + " mapColor=" + color + "; RegLOOKUP=" + (got == proxy ? "SELF" : String.valueOf(got)));
                     } else {
@@ -1986,8 +2033,8 @@ public class PhantomBridge implements ModInitializer {
                         Registry.register(Registries.ITEM, pid, proxy);
                         ItemGroupEvents.modifyEntriesEvent(ItemGroups.INGREDIENTS)
                                 .register(content -> content.add(proxy));
-                        LOG.info("phantom.proxy: registered 1.21.1 item mtn_example:" + shortName
-                                + " <- phantom id=" + id + " regName='"+ regName + "' (from " + fieldName + ")");
+                        LOG.info("phantom.proxy: registered 1.21.1 item " + pid
+                                + " <- phantom id=" + id + " regName='" + regName + "'");
                     }
                 } catch (Throwable t) {
                     LOG.warn("phantom.proxy: failed to register proxy for " + java.util.Arrays.toString(facts) + " (swallowed) " + t);
@@ -1996,11 +2043,29 @@ public class PhantomBridge implements ModInitializer {
         }
     }
 
-    private static String sanitizeName(String regName) {
-        String s = regName == null ? "unnamed" : regName;
+    /** MTN-COMPAT-002-B: does a Throwable root-cause chain contain the LWJGL2 Sys.<clinit> JAWt
+     *  failure (Microsoft bundled JDKs ship a libjawt.so without the SUNWprivate_1.1 symbol)? */
+    private static boolean isJawtUnsatisfiedLinkError(Throwable t) {
+        Throwable cur = t;
+        while (cur != null) {
+            if (cur instanceof UnsatisfiedLinkError) {
+                String m = String.valueOf(cur.getMessage());
+                if (m.contains("jawt") || m.contains("SUNWprivate") || m.contains("liblwjgl")) return true;
+            }
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    /** Lowercase FIRST, then restrict to chars valid in a 1.21.1 Identifier namespace/path
+     *  (a-z 0-9 _ . -). Note: lowercasing must precede the replace so "IronChest" stays "ironchest"
+     *  instead of "_ron_hest". */
+    private static String sanitize(String s) {
+        if (s == null) return "unnamed";
+        s = s.toLowerCase(java.util.Locale.ROOT);
         int c = s.lastIndexOf(':'); if (c >= 0) s = s.substring(c + 1);
         int k = s.lastIndexOf('/'); if (k >= 0) s = s.substring(k + 1);
-        return s.replaceAll("[^a-z0-9_.-]", "_").toLowerCase();
+        return s.replaceAll("[^a-z0-9_.-]", "_");
     }
 
     private static MapColor fabricMapColor(String material) {
