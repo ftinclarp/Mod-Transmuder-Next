@@ -125,6 +125,8 @@ tasks.named("runClient", JavaExec) {
     if (phantomTouch != null && !phantomTouch.isEmpty()) pjvm.add("-Dphantom.touch=" + phantomTouch)
     def phantomSelftest = System.getProperty("phantom.selftest")
     if (phantomSelftest != null && !phantomSelftest.isEmpty()) pjvm.add("-Dphantom.selftest=" + phantomSelftest)
+    def phantomEventTransform = System.getProperty("phantom.eventTransform")
+    if (phantomEventTransform != null && !phantomEventTransform.isEmpty()) pjvm.add("-Dphantom.eventTransform=" + phantomEventTransform)
     def phantomClassDump = System.getProperty("phantom.classDump")
     if (phantomClassDump != null && !phantomClassDump.isEmpty()) pjvm.add("-Dphantom.classDump=" + phantomClassDump)
     def phantomCoverage = System.getProperty("phantom.coverage")

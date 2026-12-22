@@ -209,3 +209,34 @@ remain at 0 covered (documented gap).
   jar-path `-Dphantom.layerJar`/`-Dphantom.extraJars` for the 3 libs (resolved via Fabric
   discovery). Documented 4 mod ids and the mods/ layout.
 
+
+## 17. 1.7.10 event cancellation + EventBus.register + FML discovery — FIXED (FORGE-007 / FML-ISOLATE-001)
+
+- `Event.isCancelable()` was hardwired to `false` in the relocated layer, so breaking a block in
+  1.7.10 threw `IllegalArgumentException("Attempted to cancel a uncancelable event")` at
+  `Event.setCanceled` <- `ForgeHooks.onBlockBreakEvent` <- `ItemInWorldManager.tryHarvestBlock`.
+  Fixed by porting FML 1.7.10's `EventSubscriptionTransformer` into the transformer jar as an ASM
+  transform (FORGE-007): `@Cancelable`/`@HasResult` event subclasses get `isCancelable()` /
+  `hasResult()` overrides, events without a no-arg ctor (WorldEvent*, EntityJoinWorldEvent,
+  ConfigChangedEvent, PlayerLoggedInEvent, ...) get one injected, and each event gets per-class
+  `LISTENER_LIST`/`setup()`/`getListenerList()` plumbing (parent-chained listener dispatch, matching
+  stock FML). This also removes the `NoSuchMethodException` from `EventBus.register(Class,...)`
+  (ForgeModContainer.preInit) because the no-arg ctor now exists — 1.7.10 behavior, no
+  `getConstructor()`-failure. Expanded on a real break event (BREAK proof in the world driver):
+  with `-Dphantom.eventTransform=false` the same `BreakEvent.setCanceled(true)` call FAILs;
+  enabled it PASSes.
+- FML discovery (`ModDiscoverer.findClasspathMods`) scanned every file on the phantom URL set (the
+  Fabric library mods + all 1.7.10 mcp libs + the vanilla 1.7.10.jar) as mod-candidate sources.
+  Fixed (FML-ISOLATE-001): `ModClassLoader.getParentSources()` is rewritten to route its `File[]`
+  through `DiscoveryFilter.sourcesBeforeFml`, which keeps only jars under the phantom gamedir
+  (the RUNTIME-001 `relocated-mods/` stage = the runtime mods). Fabric mods are never scanned as
+  1.7.10 mods. Verified: `Minecraft is a file at <gamedir>/relocated-mods/...` is the only
+  candidate; FML loads exactly 4 mods (mcp, FML, Forge, mtnexample).
+
+## 18. fake-api jar was Java 21 bytecode — FIXED
+
+`MTN-fake-api-1.7.10/build.gradle` had `toolchain 21` with no source/target; the built jar emitted
+`mtn/fakeapi/Shims.class` at major 65 (Java 21), which FML's ASM 5.0.3 `ModDiscoverer` cannot read
+(`ClassReader` IllegalArgumentException). Fixed by compiling the fake-api (and the transformer) with
+`sourceCompatibility`/`targetCompatibility = VERSION_1_8`; all three lib jars (layer/transformer/
+fake-api) now build at major <=52 and FML discovery parses `Shims.class` fine.

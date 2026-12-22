@@ -218,6 +218,7 @@ public class PhantomBridge implements ModInitializer {
                 runWorldCommands(cl, server);
                 exerciseWorldTileEntities(cl, world);
                 exerciseWorldNaturalSpawning(cl, world);
+                exerciseWorldBlockBreak(cl, world);
                 // MTN-COVERAGE-005: headlessly open the relocated 1.7.10 GuiChest on the client thread.
                 exerciseGuiChest(cl, world);
             } catch (Throwable t) {
@@ -245,6 +246,70 @@ public class PhantomBridge implements ModInitializer {
         } catch (Throwable t) {
             Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
             LOG.warn("phantom.world.entities: skipped/failed: " + c);
+        }
+    }
+
+    /** MTN-EVENT-CANCEL-001 (BREAK PROOF): drive the EXACT crash path the task observed — breaking
+     *  a block in 1.7.10 threw
+     *  {@code IllegalArgumentException("Attempted to cancel a uncancelable event")} at
+     *  {@code Event.setCanceled} <- {@code ForgeHooks.onBlockBreakEvent} <-
+     *  {@code ItemInWorldManager.tryHarvestBlock}. ForgeHooks.onBlockBreakEvent's bytecode builds
+     *  {@code new BlockEvent.BreakEvent(...)} then immediately {@code BreakEvent.setCanceled(Z)V}
+     *  with the adventure/creative-sword cancel flag, so with stock {@code Event.isCancelable()}
+     *  hardwired to {@code false}, {@code setCanceled(true)} throws there. This places a REAL stone
+     *  block on the driven 1.7.10 world server, takes a player (a live {@code EntityPlayerMP} if the
+     *  server has one, else a minimal {@code EntityClientPlayerMP} stub — the exact
+     *  {@link #PHANTOM_UNSAFE} framing the gui.chest coverage uses), constructs the real
+     *  {@code BlockEvent.BreakEvent} for that block, POSTS it on the real {@code MinecraftForge.
+     *  EVENT_BUS}, then invokes {@code setCanceled(true)} — the precise call that crashes.
+     *  Non-tautological: with the FORGE-007 EventSubscriptionTransformer port absent
+     *  ({@code -Dphantom.eventTransform=false}) the SAME call throws the exact original
+     *  IllegalArgumentException (logged {@code break.event: FAIL}); with the port,
+     *  {@code BreakEvent.isCancelable()} returns true and the call succeeds (logged
+     *  {@code break.event: ... OK}). */
+    private static void exerciseWorldBlockBreak(ClassLoader cl, Object world) {
+        try {
+            Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+            Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
+            Class<?> blocksCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.init.Blocks");
+            Object stone = blocksCl.getField("stone").get(null);
+            Method setBlock = worldCl.getMethod("setBlock", int.class, int.class, int.class,
+                    blockCl, int.class, int.class);
+            int x = 7, y = 65, z = 7;
+            setBlock.invoke(world, x, y, z, stone, 0, 3);
+
+            Object player = null;
+            @SuppressWarnings("unchecked")
+            java.util.List<Object> players = (java.util.List<Object>) worldCl.getField("playerEntities").get(world);
+            if (players != null && !players.isEmpty() && players.get(0) != null) player = players.get(0);
+            if (player == null) {
+                player = ((Object[]) buildGuiPlayerStub(cl, world))[0];
+                LOG.info("break.event: no live player on the world server — used a minimal EntityClientPlayerMP stub (same framing as gui.chest)");
+            }
+
+            Class<?> breakEvCl = cl.loadClass("mtn.forge_layer.net.minecraftforge.event.world.BlockEvent$BreakEvent");
+            Class<?> busCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.eventhandler.EventBus");
+            Class<?> entityPlayerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
+            Object ev = breakEvCl.getConstructor(int.class, int.class, int.class, worldCl, blockCl,
+                    int.class, entityPlayerCl).newInstance(x, y, z, world, stone, 0, player);
+            Object bus = cl.loadClass("mtn.forge_layer.net.minecraftforge.common.MinecraftForge").getField("EVENT_BUS").get(null);
+            busCl.getMethod("post", cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.eventhandler.Event")).invoke(bus, ev);
+            breakEvCl.getMethod("setCanceled", boolean.class).invoke(ev, true);
+            boolean canceled = (Boolean) breakEvCl.getMethod("isCanceled").invoke(ev);
+            LOG.info("break.event: BlockEvent.BreakEvent@" + x + "," + y + "," + z
+                    + " posted then setCanceled(true) succeeded — isCanceled=" + canceled
+                    + " (no 'uncancelable' exception = @Cancelable isCancelable() works; this is the exact break-crash path)");
+        } catch (java.lang.reflect.InvocationTargetException ite) {
+            Throwable c = ite.getCause() != null ? ite.getCause() : ite;
+            if (c instanceof IllegalArgumentException
+                    && c.getMessage() != null && c.getMessage().contains("uncancelable")) {
+                LOG.error("break.event: FAIL — BlockEvent.BreakEvent is NOT cancelable: setCanceled(true) threw '"
+                        + c.getMessage() + "' (this is the original 1.7.10 block-break crash)");
+            } else {
+                LOG.error("break.event: FAIL — " + c);
+            }
+        } catch (Throwable t) {
+            LOG.warn("break.event: skipped/failed: " + t);
         }
     }
 
