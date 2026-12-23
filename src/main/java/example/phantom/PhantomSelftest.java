@@ -262,6 +262,9 @@ public final class PhantomSelftest implements ClientModInitializer {
                         && hand.getItem() == item,
                 "hand=" + Registries.ITEM.getId(hand.getItem()) + " x" + hand.getCount() + " empty=" + hand.isEmpty());
 
+        // (te.3) proxy BE persists across chunk save -> reload
+        MtnTeChecks.persistence(mc, PhantomSelftest::checkE);
+
         // report + exit code
         LOG.info("phantom.selftest: ============ RESULT: " + checks + " checks, " + failures.size() + " FAILURES ============");
         if (!failures.isEmpty()) {

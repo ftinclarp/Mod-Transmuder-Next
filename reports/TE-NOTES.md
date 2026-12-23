@@ -49,3 +49,28 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
   - Smoke log: 2 MtnProxyBlocks (`ironchest:blockironchest` invSize=54 teSource=`IronChest.IRON|cpw.mods.ironchest.TileEntityIronChest`,
     `mtnexample:mychest_block` invSize=27 teSource=`mychest|com.mtn.example.MyChest`), `phantom:te_proxy` for 2 blocks; 8/8 PASS.
   - Next: subtask (3) BE persistence save/reload selftest.
+- 2026-12-24 subtask (3) proxy BE persistence save/reload: DONE+verified (selftest 35/35 green, red proof).
+  - New selftest phase `MtnTeChecks.persistence(mc, PhantomSelftest::checkE)` (called from runAll).
+    1. place `ironchest:blockironchest` on the surface -> server `MtnProxyBlockEntity` size=54
+       teSource=`IronChest.IRON|cpw.mods.ironchest.TileEntityIronChest`, type frozen `phantom:te_proxy`;
+    2. stage slot0=5 iron_ingot, slot1=2 iron_ingot with CUSTOM_DATA {owner:"MTN",tier:3}, markDirty;
+    3. `server.saveAll(false,true,false)` on server thread (execute+latch) -> region flushed;
+    4. read back `region/r.<rax>.<raz>.mca` at local (cx&31,cz&31): open 3-byte sector offset from header,
+       decompress zlib, parse chunk root -> `block_entities` list -> match x/y/z -> BE compound;
+    5. assert on-disk BE: `MtnInvSize=54`, `MtnTeSource` matches, Items[0]={Slot:0,id minecraft:iron_ingot,count:5},
+       Items[1]={Slot:1,id minecraft:iron_ingot,count:2,components{"minecraft:custom_data":{owner:"MTN",tier:3}}};
+    6. reload: `BlockEntity.createFromNbt(pos,state,savedCompound,world.getRegistryManager())` -> MtnProxyBlockEntity
+       size=54, slot0=5 iron, slot1=2 tagged; 7. cleanup -> AIR.
+  - CRITICAL gotchas (documented for subtask 5/6 too):
+    * `World.getBlockEntity(pos)` returns **null off the server thread** (thread==world.thread guard),
+      and `WorldChunk.setBlockState` mutates shared state — every ServerWorld touch MUST run via
+      `server.execute(...)+CountDownLatch.await`. `MinecraftServer.executeSync` does NOT block on the
+      render thread (fail fast + late body) — use execute+latch (helper `MtnTeChecks.onServer`).
+    * On-disk chunk roots are *named* NBT compounds `[type][UTF name][body]` (empty name). Parse with
+      `NbtIo.readCompound(DataInput, NbtSizeTracker)` (skips root name via NbtString.skip), NOT
+      `NbtIo.read(DataInput,..)` which is the unnamed transport reader -> silently returns EMPTY compound.
+    * Region entry: header idx=(lx+lz*32)*4, 3-byte sector offset + 1-byte count; sector=offset*4096;
+      4-byte big-endian length incl. type byte; type 2=zlib, 1=gzip, 3=raw.
+  - RED proof `/tmp/te-selftest3-red.log`: `-Dphantom.breakTePersist=true` -> contents_on_disk + reload FAIL
+    (Items.size=0, slots EMPTY); GREEN `/tmp/te-selftest3.log`: 35/35 PASS, exit 0.
+  - Selftest count now 35 (was 28). Next: subtask (4) MtnNbtBridge full NBT/ItemStack round-trip + break hook.
