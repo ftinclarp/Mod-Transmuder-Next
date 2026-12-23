@@ -123,6 +123,16 @@ Mode flags (append to the same command):
   `./gradlew runClient -PnoFabricApi -Dphantom.smoke=true` (GREEN) vs
   `... -PnoFabricApi -Dphantom.smoke=true -Dphantom.noDefrostFallback=true` (RED — the old
   post-freeze behavior, 13/13 intrusive-holders failures).
+- MTN-MORE-TESTS-001 additions to the smoke (now 7 checks) + proof hooks:
+  - `smoke.block_items_are_blockitems` — every bridged block's 1.21.1 ITEM entry is a BlockItem
+    wired to the same proxy block (proves /give + creative work). BREAK-proof: `-Dphantom.breakBlockItems=true`
+    registers a plain Item instead -> that check goes RED (0/3).
+  - `smoke.headless_gate_not_collapsed` — the headless 1.7.10 FML gate did not collapse to 0 facts
+    (captured>0). A single staged real mod with a hard dep absent (IC2 / YAMCore / ...) previously
+    threw MissingModsException and nuked the whole capture; the host-side pre-filter now SKIPS such
+    mods with a loud warning before staging. BREAK-proof: `-Dphantom.noHardDepSkip=true` re-stages
+    them and the smoke goes RED (captured 0, fail-fast — no timeout).
+  - Empty/collapsed capture FAILS FAST instead of the smoke timing out.
 - `-Dphantom.world=<seed>` (non-runtimeOnly; MTN-WORKING-COVERAGE-002 GOAL-3 hook) — once the phantom
   1.7.10 client is at the main menu, start its `IntegratedServer` DIRECTly from the host: worldgen +
   server tick + spawned entities/zombie/cow/arrow + 10 vanilla commands. Pair with

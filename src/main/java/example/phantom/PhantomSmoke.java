@@ -164,6 +164,41 @@ public final class PhantomSmoke implements ClientModInitializer {
         check("smoke.registry_ids_present", missing.length() == 0,
                 "found=[" + found + "] missing=[" + missing + "]");
 
+        // (5) MTN-MORE-TESTS-001 gap 1: every bridged block must have a real BlockItem wired to the
+        // SAME proxy Block (not just a same-named entry). /give + creative work through this.
+        int blockItemsOk = 0;
+        StringBuilder blockItemBad = new StringBuilder();
+        for (Object[] e : entries) {
+            net.minecraft.util.Identifier pid = (net.minecraft.util.Identifier) e[0];
+            boolean isBlock = Boolean.TRUE.equals(e[1]);
+            if (!isBlock) continue;
+            Item item = Registries.ITEM.get(pid);
+            net.minecraft.block.Block blk = Registries.BLOCK.get(pid);
+            if (item instanceof net.minecraft.item.BlockItem bi
+                    && bi.getBlock() == blk && bi.getBlock() != null) {
+                blockItemsOk++;
+            } else {
+                blockItemBad.append(pid).append("(item=").append(item == null ? "null" : item.getClass().getSimpleName())
+                        .append(", block=").append(blk == null ? "null" : blk.getClass().getSimpleName())
+                        .append("), ");
+            }
+        }
+        check("smoke.block_items_are_blockitems", blockItemBad.length() == 0,
+                blockItemsOk + "/" + (entries.stream().filter(x -> Boolean.TRUE.equals(x[1])).count())
+                        + " bridged blocks have a BlockItem wired to the proxy block (bad=[" + blockItemBad + "])");
+
+        // (6) MTN-MORE-TESTS-001 gap 3: headless-gate resilience. Real heavier 1.7.10 mods (Compact
+        // Kinetic Generators -> required IC2; Enhanced LootBags -> required YAMCore; Avaritia ->
+        // programmatic preinit throw) carry hard dependencies / preinit checks that a headless FML
+        // bootstrap cannot satisfy; WITHOUT the host-side pre-filter a single such mod collapses the
+        // WHOLE capture to 0 (nuking every other mod's bridge). The fix: skip+warn such mods before
+        // staging. This check asserts the gate did NOT collapse (captured>0), and that any skipped
+        // hard-dep mod was flagged. Goes RED with -Dphantom.noHardDepSkip=true (BREAK-proof).
+        check("smoke.headless_gate_not_collapsed", captured > 0,
+                "captured " + captured + " non-vanilla fact(s) (0 == a hard-dep/heavy mod collapsed the "
+                        + "headless 1.7.10 gate; skipped-hard-dep mods=" + PhantomBridge.phantomSkippedHardMods()
+                        + "; RED when the pre-filter is disabled or a heavy mod still crashes preinit)");
+
         LOG.info("phantom.smoke: ============ RESULT: " + checks + " checks, " + failures + " FAILURES ============");
         if (failures > 0) {
             LOG.error("phantom.smoke: overall FAIL -> System.exit(" + EXIT_FAIL + ") (default-mode smoke RED)");

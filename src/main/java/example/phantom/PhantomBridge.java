@@ -30,6 +30,10 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Optional;
 import java.util.Set;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -64,6 +68,9 @@ public class PhantomBridge implements ModInitializer {
      *  the default-client smoke asserts this in the no-fabric-api cell (and asserts it did NOT run
      *  / reg-before-freeze held in the standard fabric-api cell). */
     private static volatile boolean phantomDefrostTriggered = false;
+    /** MTN-MORE-TESTS-001 gap 3: mods skipped by the host-side hard-dependency pre-filter (each with
+     *  the absent required-after dep). Exposed for the smoke's headless-gate-resilience check. */
+    private static final java.util.List<String> phantomSkippedHardMods = new java.util.ArrayList<>();
     /** Seconds to wait for the phantom 1.7.10 side to reach FML LoadComplete + registry capture
      *  before registering 1.21.1 proxies. Bounded so a slow/failed phantom boot never blocks the
      *  Fabric client startup indefinitely. */
@@ -1143,21 +1150,58 @@ public class PhantomBridge implements ModInitializer {
             List<File> detected = autoDetectedMods;
             if (modsDir.isEmpty() && detected != null && !detected.isEmpty()) {
                 modFiles.addAll(detected);
-                LOG.info("phantom.modsDir: staging " + modFiles.size()
-                        + " auto-detected 1.7.10 runtime mod(s) from the Fabric mods/ folder (RUNTIME-001: pre-relocate + FML discovery)");
             } else if (!modsDir.isEmpty()) {
                 File dir = new File(modsDir);
                 if (dir.isDirectory()) {
                     File[] jars = dir.listFiles((d, n) -> n.endsWith(".jar"));
                     if (jars != null && jars.length > 0) {
                         for (File j : jars) { modFiles.add(j); }
-                        LOG.info("phantom.modsDir: found " + jars.length + " mod jar(s) in " + modsDir + " (RUNTIME-001: pre-relocate + FML discovery)");
                     } else {
                         LOG.info("phantom.modsDir: no jars (nothing staged)");
                     }
                 } else {
                     LOG.info("phantom.modsDir: ignored (not a dir): " + modsDir);
                 }
+            }
+            // MTN-MORE-TESTS-001 gap 3: host-side pre-flight — a staged 1.7.10 mod whose @Mod
+            // annotation declares a hard `required-after:<mod>` dependency on a mod that is NOT in
+            // the staged set must be SKIPPED (loud warning). Without this, FML throws
+            // MissingModsException at preinit and the WHOLE capture collapses to 0 (one heavy mod
+            // nukes the bridge for every other mod). Heavier mods that throw at preinit program-
+            // matically (e.g. Forge-build checks) cannot be pre-filtered and are documented as a
+            // windowed-path-only gap. -Dphantom.noHardDepSkip=true disables the skip on purpose to
+            // prove the resilience invariant goes RED (BREAK-proof).
+            if (!modFiles.isEmpty()) {
+                java.util.Set<String> present = modIdsIn(modFiles);
+                present.add("forge"); present.add("fml"); present.add("minecraftforge");
+                present.add("minecraft"); present.add("mcp"); present.add("mod_minecraftforge");
+                boolean noSkip = Boolean.parseBoolean(System.getProperty("phantom.noHardDepSkip", "false"));
+                int totalCandidates = modFiles.size();
+                List<File> kept = new ArrayList<>();
+                java.util.List<String> skippedHard = new java.util.ArrayList<>();
+                for (File j : modFiles) {
+                    java.util.List<String> missing = noSkip ? java.util.Arrays.asList("(pre-filter disabled deliberately)")
+                            : hardMissingDependencies(j, present);
+                    if (missing == null || missing.isEmpty()) { kept.add(j); }
+                    else {
+                        skippedHard.add(j.getName() + " (required absent: " + missing + ")");
+                        LOG.warn(noSkip
+                                ? "phantom.modsDir: hard-dep pre-filter DISABLED (-Dphantom.noHardDepSkip) — staging "
+                                    + j.getName() + " anyway; a MissingModsException at FML preinit will now "
+                                    + "collapse the capture to 0 (that is the BREAK-proof this skip prevents)"
+                                : "phantom.modsDir: SKIPPED " + j.getName() + " — hard required-after dependency "
+                                    + "absent: " + missing + " (headless 1.7.10 gate; without this skip FML "
+                                    + "aborts and capture collapses to 0)");
+                    }
+                }
+                modFiles = kept;
+                phantomSkippedHardMods.clear();
+                phantomSkippedHardMods.addAll(skippedHard);
+                LOG.info("phantom.modsDir: staging " + modFiles.size() + " of " + totalCandidates
+                        + " candidate(s) (auto-detected " + detected.size()
+                        + (skippedHard.isEmpty() ? "; no mods skipped (hard deps present)"
+                                : "; skipped " + skippedHard.size() + " with absent hard deps: " + skippedHard)
+                        + ") (RUNTIME-001: pre-relocate + FML discovery)");
             }
             // RUNTIME-001 STEP 1: pre-relocate + stage mod jars. A relocated copy (namespace
             // cpw.mods.fml..->mtn.forge_layer.., net.minecraft*->mtn.*, plus SRG->MCP remap) of each
@@ -1535,6 +1579,9 @@ public class PhantomBridge implements ModInitializer {
                         + " size=" + phantomRegistryFacts.size()
                         + "); 1.21.1 proxies NOT registered: /give for the bridged 1.7.10 mod ids "
                         + "(e.g. ironchest:*, mtnexample:*) will not resolve.");
+                // MTN-MORE-TESTS-001: mark the attempt done even on a collapsed/empty capture so the
+                // default-client smoke FAILS FAST on a named check (captured>0) instead of timing out.
+                phantomProxyAttempted = true;
             }
         } catch (Exception e) {
             LOG.error("phantom setup failed", e);
@@ -2078,10 +2125,21 @@ public class PhantomBridge implements ModInitializer {
                                     .hardness(hardness)
                                     .resistance(resistance)
                                     .luminance(state -> light);
-                            Block proxy = new Block(bs);
-                            Registry.register(Registries.BLOCK, pid, proxy);
-                            Item proxyItem = new BlockItem(proxy, new Item.Settings());
-                            Registry.register(Registries.ITEM, pid, proxyItem);
+                        Block proxy = new Block(bs);
+                        Registry.register(Registries.BLOCK, pid, proxy);
+                        // MTN-MORE-TESTS-001 (gap 1): every bridged 1.7.10 block gets a 1.21.1 BockItem
+                        // wired to the same proxy Block so /give <id> and the creative Inventory/Scan
+                        // work, and the smoke asserts instanceof BlockItem + getBlock()==proxy. The
+                        // -Dphantom.breakBlockItems=true hook BREAKS that on purpose (registers a plain
+                        // Item instead) to prove the new invariant actually catches the gap (RED) and
+                        // that the default path is green (see reports/MTN-MORE-TESTS-001).
+                        Item proxyItem;
+                        if (Boolean.parseBoolean(System.getProperty("phantom.breakBlockItems", "false"))) {
+                            proxyItem = new Item(new Item.Settings()); // BREAK-PROOF: no BlockItem
+                        } else {
+                            proxyItem = new BlockItem(proxy, new Item.Settings());
+                        }
+                        Registry.register(Registries.ITEM, pid, proxyItem);
                             addProxyToCreativeTab(pid, new ItemStack(proxyItem), true);
                             Block got = Registries.BLOCK.get(pid);
                             phantomProxyRegistered.incrementAndGet();
@@ -2222,6 +2280,55 @@ public class PhantomBridge implements ModInitializer {
         }
     }
 
+    // ============================================================ MTN-MORE-TESTS-001 helpers
+    /** MTN-MORE-TESTS-001 gap 3: modids declared by the staged mod jars (lowercased), used by the
+     *  hard-dependency pre-filter. Parsed from mcmod.info "modid" (a regex read — good enough; the
+     *  FML side re-reads the full metadata). */
+    private static java.util.Set<String> modIdsIn(List<File> jars) {
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        Pattern p = Pattern.compile("\"modid\"\\s*:\\s*\"([^\"]+)\"");
+        for (File j : jars) {
+            try (JarFile jf = new JarFile(j)) {
+                byte[] b;
+                try (java.io.InputStream in = jf.getInputStream(jf.getJarEntry("mcmod.info"))) {
+                    if (in == null) continue;
+                    b = in.readAllBytes();
+                }
+                Matcher m = p.matcher(new String(b, java.nio.charset.StandardCharsets.UTF_8));
+                if (m.find()) ids.add(m.group(1).toLowerCase(java.util.Locale.ROOT));
+            } catch (Exception ignore) { }
+        }
+        return ids;
+    }
+
+    private static final Pattern REQUIRED_AFTER = Pattern.compile("required-after:\\s*([A-Za-z0-9_.-]+)");
+
+    /** MTN-MORE-TESTS-001 gap 3: scan the mod jar's class bytes (UTF8 constant pools) for the
+     *  {@code @Mod(dependencies="...required-after:NAME...")} annotation string and return the
+     *  {@code NAME}s NOT in {@code present}. A non-empty result means FML would throw
+     *  MissingModsException at preinit — the mod must be skipped so the headless gate does not
+     *  collapse the whole capture. */
+    private static java.util.List<String> hardMissingDependencies(File jar, java.util.Set<String> present) {
+        java.util.List<String> missing = new java.util.ArrayList<>();
+        try (JarFile jf = new JarFile(jar)) {
+            java.util.Enumeration<JarEntry> en = jf.entries();
+            while (en.hasMoreElements()) {
+                JarEntry e = en.nextElement();
+                if (e.isDirectory() || !e.getName().endsWith(".class")) continue;
+                byte[] b;
+                try (java.io.InputStream in = jf.getInputStream(e)) {
+                    b = in.readAllBytes();
+                }
+                Matcher m = REQUIRED_AFTER.matcher(new String(b, java.nio.charset.StandardCharsets.ISO_8859_1));
+                while (m.find()) {
+                    String dep = m.group(1).toLowerCase(java.util.Locale.ROOT);
+                    if (!present.contains(dep) && !missing.contains(dep)) missing.add(dep);
+                }
+            }
+        } catch (Exception ignore) { }
+        return missing;
+    }
+
     /** MTN-TESTGAP-001 / fabric-api degradation: creative tabs are populated through fabric-api's
      *  ItemGroupEvents — the ONLY fabric-api touch in the bridge path, isolated in
      *  {@link CreativeTabsBridge} so it is only loaded/used when fabric-api is present. Without
@@ -2329,6 +2436,12 @@ public class PhantomBridge implements ModInitializer {
 
     public static boolean phantomDefrostTriggered() {
         return phantomDefrostTriggered;
+    }
+
+    public static java.util.List<String> phantomSkippedHardMods() {
+        synchronized (phantomSkippedHardMods) {
+            return new java.util.ArrayList<>(phantomSkippedHardMods);
+        }
     }
 
     /** Snapshot of the captured 1.7.10 facts as {Identifier,isBlock} for the smoke's

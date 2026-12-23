@@ -217,7 +217,13 @@ public final class MtnPayload {
         if (hasFabric && !hasMcMod && !hasTarget) return null;                    // Fabric mod
         // MTN-COMPAT-001: real 1.7.10 mod jars built by ForgeGradle keep "${minecraftVersion}"
         // unsubstituted in mcmod.info (or carry a concrete "1.7.10"); both are 1.7.10 candidates.
-        boolean mcOk = mcVersion == null || mcVersion.equals("1.7.10") || mcVersion.contains("${");
+        // MTN-COMPAT-001: real 1.7.10 mod jars built by ForgeGradle keep "${minecraftVersion}"
+        // unsubstituted in mcmod.info (or carry a concrete "1.7.10"); both are 1.7.10 candidates.
+        // MTN-MORE-TESTS-001 (gap 3): many old 1.7.10 mods (e.g. Compact Kinetic Generators) carry an
+        // EMPTY mcversion ("") — that is a 1.7.10 candidate too, NOT a skip (previously such mods were
+        // silently not auto-detected, so their registry content never bridged).
+        boolean mcOk = mcVersion == null || mcVersion.isEmpty()
+                || mcVersion.equals("1.7.10") || mcVersion.contains("${");
         if (hasMcMod && mcOk) {
             if (hasFabric && !hasTarget) return null;                              // both -> Fabric-only
             String note = mcVersion == null ? "absent"
