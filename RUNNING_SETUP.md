@@ -115,6 +115,14 @@ Mode flags (append to the same command):
   clean `scheduleStop()`.
 - `-Dphantom.selftest=true` — 23-check assertion harness; exits 0 on PASS,
   `System.exit(1)` on FAIL (forces a red `runClient`).
+- `-Dphantom.smoke=true` (MTN-TESTGAP-001, matrix B) — default-mode smoke (no runtimeOnly): asserts
+  zero swallowed proxy failures, `registered == captured` (13 == 13), every captured 1.7.10 id
+  present in the 1.21.1 registries, and the freeze-timing invariant (mode-aware: reg-before-freeze
+  with fabric-api, derived defrost-fallback otherwise). Run fabric-less and flip the fallback to
+  reproduce/verify the intrusive-holders regression:
+  `./gradlew runClient -PnoFabricApi -Dphantom.smoke=true` (GREEN) vs
+  `... -PnoFabricApi -Dphantom.smoke=true -Dphantom.noDefrostFallback=true` (RED — the old
+  post-freeze behavior, 13/13 intrusive-holders failures).
 - `-Dphantom.world=<seed>` (non-runtimeOnly; MTN-WORKING-COVERAGE-002 GOAL-3 hook) — once the phantom
   1.7.10 client is at the main menu, start its `IntegratedServer` DIRECTly from the host: worldgen +
   server tick + spawned entities/zombie/cow/arrow + 10 vanilla commands. Pair with

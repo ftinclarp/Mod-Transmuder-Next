@@ -25,7 +25,21 @@ dependencies {
     minecraft "com.mojang:minecraft:1.21.1"
     mappings "net.fabricmc:yarn:1.21.1+build.3:v2"
     modImplementation "net.fabricmc:fabric-loader:0.16.9"
-    modImplementation "net.fabricmc.fabric-api:fabric-api:0.102.0+1.21.1"
+    // fabric-api is the STANDARD runtime dependency (creative tabs via ItemGroupEvents, tags/recipes
+    // interop, registry-sync freezing past mod init). -PnoFabricApi is a TEST switch used by the
+    // MTN-TESTGAP-001 two-mode matrix to run the default-client smoke / degradation cell WITHOUT
+    // fabric-api: it keeps fabric-api on the COMPILE classpath (the bridge classes reference it in
+    // guarded, lazily-loaded paths) but NOT on the run classpath, so the game boots fabric-less and
+    // the no-crash fallback + the before/after of the intrusive-holders regression can be proven.
+    if (project.hasProperty("noFabricApi")) {
+        // -PnoFabricApi: keep fabric-api on the COMPILE classpath (remapped, so the guarded bridge
+        // classes compile) but NOT on the run classpath — lets the default-client smoke run
+        // fabric-less and prove the frozen-registry fallback (GREEN) vs the old post-freeze
+        // registration (RED with -Dphantom.noDefrostFallback=true).
+        modCompileOnly "net.fabricmc.fabric-api:fabric-api:0.102.0+1.21.1"
+    } else {
+        modImplementation "net.fabricmc.fabric-api:fabric-api:0.102.0+1.21.1"
+    }
     // compileOnly asm (not bundled; the dev runtime + phantom URL set supply it at run time)
     compileOnly 'org.ow2.asm:asm:9.7.1'
     compileOnly 'org.ow2.asm:asm-tree:9.7.1'
@@ -116,6 +130,11 @@ tasks.named("runClient", JavaExec) {
     if (phantomSelftest != null && !phantomSelftest.isEmpty()) pjvm.add("-Dphantom.selftest=" + phantomSelftest)
     def phantomBreakproof = System.getProperty("phantom.breakproof")
     if (phantomBreakproof != null && !phantomBreakproof.isEmpty()) pjvm.add("-Dphantom.breakproof=" + phantomBreakproof)
+    def phantomSmoke = System.getProperty("phantom.smoke")
+    if (phantomSmoke != null && !phantomSmoke.isEmpty()) pjvm.add("-Dphantom.smoke=" + phantomSmoke)
+    def phantomNoDefrost = System.getProperty("phantom.noDefrostFallback")
+    if (phantomNoDefrost != null && !phantomNoDefrost.isEmpty())
+        pjvm.add("-Dphantom.noDefrostFallback=" + phantomNoDefrost)
     def phantomEventTransform = System.getProperty("phantom.eventTransform")
     if (phantomEventTransform != null && !phantomEventTransform.isEmpty()) pjvm.add("-Dphantom.eventTransform=" + phantomEventTransform)
     def phantomClassDump = System.getProperty("phantom.classDump")

@@ -6,7 +6,7 @@
   "environment": "*",
   "entrypoints": {
     "main": ["example.phantom.PhantomBridge"],
-    "client": ["example.phantom.PhantomBridgeClient", "example.phantom.PhantomSelftest"]
+    "client": ["example.phantom.PhantomBridgeClient", "example.phantom.PhantomSelftest", "example.phantom.PhantomSmoke"]
   },
   "depends": {
     "fabricloader": ">=0.16.9",

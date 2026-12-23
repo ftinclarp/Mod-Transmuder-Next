@@ -1,7 +1,6 @@
 package example.phantom;
 
 import net.fabricmc.api.ModInitializer;
-import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -10,7 +9,7 @@ import net.minecraft.block.Block;
 import net.minecraft.block.MapColor;
 import net.minecraft.item.BlockItem;
 import net.minecraft.item.Item;
-import net.minecraft.item.ItemGroups;
+import net.minecraft.item.ItemStack;
 import net.minecraft.registry.Registries;
 import net.minecraft.registry.Registry;
 import net.minecraft.util.Identifier;
@@ -31,6 +30,8 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
@@ -53,6 +54,16 @@ public class PhantomBridge implements ModInitializer {
     /** MTN-COMPAT-002: 1.7.10 registry names already captured as blocks (modid:name), so their
      *  ItemBlock counterparts in the item registry are not re-bridged as separate items. */
     private static final Set<String> seenBlockRegistryNames = new HashSet<>();
+    /** MTN-TESTGAP-001: proxy-registration invariants consumed by the default-mode smoke. A proxy
+     *  counts as registered only when the full register call succeeded; anything that threw is a
+     *  hard "(swallowed)" failure the smoke fails on. */
+    private static final AtomicInteger phantomProxyRegistered = new AtomicInteger();
+    private static final AtomicInteger phantomProxyFailed = new AtomicInteger();
+    private static volatile boolean phantomRegistryWasFrozenSeen = false;
+    /** MTN-TESTGAP-001: true only when the no-fabric-api degraded path (defrost fallback) ran —
+     *  the default-client smoke asserts this in the no-fabric-api cell (and asserts it did NOT run
+     *  / reg-before-freeze held in the standard fabric-api cell). */
+    private static volatile boolean phantomDefrostTriggered = false;
     /** Seconds to wait for the phantom 1.7.10 side to reach FML LoadComplete + registry capture
      *  before registering 1.21.1 proxies. Bounded so a slow/failed phantom boot never blocks the
      *  Fabric client startup indefinitely. */
@@ -1997,50 +2008,257 @@ public class PhantomBridge implements ModInitializer {
      *  defaults (missing-texture model, no crash). Blocks go to BUILDING_BLOCKS, items to
      *  INGREDIENTS. */
     private static void registerFabricProxies(URLClassLoader cl) {
-        synchronized (phantomRegistryFacts) {
-            for (Object[] facts : phantomRegistryFacts) {
-                try {
-                    boolean isBlock = (Boolean) facts[0];
-                    String modid = (String) facts[1];
-                    String shortName = (String) facts[2];
-                    Number id = (Number) facts[3];
-                    String regName = (String) facts[4];
-                    Identifier pid = Identifier.of(modid, shortName);
-                    if (isBlock) {
-                        float hardness = ((Number) facts[6]).floatValue();
-                        float resistance = ((Number) facts[7]).floatValue();
-                        int light = ((Number) facts[8]).intValue();
-                        String material = (String) facts[9];
-                        MapColor color = fabricMapColor(material);
-                        AbstractBlock.Settings bs = AbstractBlock.Settings.create()
-                                .mapColor(color)
-                                .hardness(hardness)
-                                .resistance(resistance)
-                                .luminance(state -> light);
-                        Block proxy = new Block(bs);
-                        Registry.register(Registries.BLOCK, pid, proxy);
-                        Item proxyItem = new BlockItem(proxy, new Item.Settings());
-                        Registry.register(Registries.ITEM, pid, proxyItem);
-                        ItemGroupEvents.modifyEntriesEvent(ItemGroups.BUILDING_BLOCKS)
-                                .register(content -> content.add(proxyItem));
-                        Block got = Registries.BLOCK.get(pid);
-                        LOG.info("phantom.proxy: registered 1.21.1 block " + pid
-                                + " <- phantom id=" + id + " regName='" + regName
-                                + "); hardness=" + hardness + " resistance=" + resistance + " light=" + light
-                                + " mapColor=" + color + "; RegLOOKUP=" + (got == proxy ? "SELF" : String.valueOf(got)));
-                    } else {
-                        Item proxy = new Item(new Item.Settings());
-                        Registry.register(Registries.ITEM, pid, proxy);
-                        ItemGroupEvents.modifyEntriesEvent(ItemGroups.INGREDIENTS)
-                                .register(content -> content.add(proxy));
-                        LOG.info("phantom.proxy: registered 1.21.1 item " + pid
-                                + " <- phantom id=" + id + " regName='" + regName + "'");
-                    }
-                } catch (Throwable t) {
-                    LOG.warn("phantom.proxy: failed to register proxy for " + java.util.Arrays.toString(facts) + " (swallowed) " + t);
+        // MTN-TESTGAP-001 invariant: if the 1.21.1 registries are ALREADY frozen when we try to
+        // register, every proxy would throw "This registry can't create intrusive holders". That
+        // used to be swallowed as a WARN (the 13/13-intrusive-holders failure did exactly that).
+        //
+        // Two accepted outcomes, decided by what froze the registries:
+        //  * fabric-api present -> fabric's registry-sync defers the freeze past mod init, so the
+        //    registries MUST be unfrozen here. Frozen anyway == genuine timing violation -> FAIL
+        //    loudly (the smoke turns this into a hard failure).
+        //  * fabric-api absent  -> nothing deferred the vanilla freeze; that is EXPECTED. Take a
+        //    localized degraded path (defrost -> register -> refreeze) so a no-fabric-api launcher
+        //    still boots and the registry bridge works, with a clear warning instead of a silent
+        //    intrusive-holders pile-up (the old bug).
+        // MTN-TESTGAP-001: fabric-api is the standard dependency — with it the registries are NOT
+        // frozen at registration (fabric defers the freeze past mod init) and the PRIMARY fix needs
+        // no defrost: proxies register before Registry.freeze(). The defrost below is ONLY a
+        // fallback for the no-fabric-api degradation smoke, and it is loud (see the warning).
+        // A -Dphantom.noDefrostFallback=true switch reproduces the OLD post-freeze registration
+        // (no fallback): every proxy then throws "can't create intrusive holders" and the
+        // default-client smoke goes RED — that is how the test proves it catches the regression.
+        boolean defrosting = false;
+        if (registriesAreFrozen()) {
+            if (fabricApiCreativeTabsAvailable()) {
+                phantomRegistryWasFrozenSeen = true;
+                LOG.error("phantom.proxy: invariants VIOLATED — 1.21.1 registries are ALREADY FROZEN at "
+                        + "registration time (captured=" + phantomRegistryFacts.size() + ") even though "
+                        + "fabric-api (which defers the freeze) is present. Every proxy would throw "
+                        + "'This registry can't create intrusive holders'. Hard test failure "
+                        + "(MTN-TESTGAP-001), not a swallowed warn.");
+            } else {
+                boolean noFallback = Boolean.parseBoolean(System.getProperty("phantom.noDefrostFallback", "false"));
+                if (noFallback) {
+                    LOG.error("phantom.proxy: FALLBACK DISABLED via -Dphantom.noDefrostFallback=true — "
+                            + "reproducing the OLD post-freeze behavior. Registries are frozen and "
+                            + "fabric-api is absent, so every proxy will throw 'This registry can't "
+                            + "create intrusive holders'. The default-client smoke MUST go RED here.");
+                } else {
+                    defrosting = true;
+                    phantomDefrostTriggered = true;
+                    LOG.warn("phantom.proxy: FALLBACK (defrost) — registries are ALREADY FROZEN and "
+                            + "fabric-api is absent (nothing deferred the vanilla freeze). This is NOT "
+                            + "the primary path (fabric-api should be present); we do a localized "
+                            + "defrost/refreeze around the bridge registrations so this degradation "
+                            + "environment still boots and registers the 13/13 proxies without the "
+                            + "intrusive-holders crash. Creative-tab population is skipped (degraded).");
+                    defrost(Registries.BLOCK);
+                    defrost(Registries.ITEM);
                 }
             }
         }
+        try {
+            synchronized (phantomRegistryFacts) {
+                for (Object[] facts : phantomRegistryFacts) {
+                    try {
+                        boolean isBlock = (Boolean) facts[0];
+                        String modid = (String) facts[1];
+                        String shortName = (String) facts[2];
+                        Number id = (Number) facts[3];
+                        String regName = (String) facts[4];
+                        Identifier pid = Identifier.of(modid, shortName);
+                        if (isBlock) {
+                            float hardness = ((Number) facts[6]).floatValue();
+                            float resistance = ((Number) facts[7]).floatValue();
+                            int light = ((Number) facts[8]).intValue();
+                            String material = (String) facts[9];
+                            MapColor color = fabricMapColor(material);
+                            AbstractBlock.Settings bs = AbstractBlock.Settings.create()
+                                    .mapColor(color)
+                                    .hardness(hardness)
+                                    .resistance(resistance)
+                                    .luminance(state -> light);
+                            Block proxy = new Block(bs);
+                            Registry.register(Registries.BLOCK, pid, proxy);
+                            Item proxyItem = new BlockItem(proxy, new Item.Settings());
+                            Registry.register(Registries.ITEM, pid, proxyItem);
+                            addProxyToCreativeTab(pid, new ItemStack(proxyItem), true);
+                            Block got = Registries.BLOCK.get(pid);
+                            phantomProxyRegistered.incrementAndGet();
+                            LOG.info("phantom.proxy: registered 1.21.1 block " + pid
+                                    + " <- phantom id=" + id + " regName='" + regName
+                                    + "); hardness=" + hardness + " resistance=" + resistance + " light=" + light
+                                    + " mapColor=" + color + "; RegLOOKUP=" + (got == proxy ? "SELF" : String.valueOf(got)));
+                        } else {
+                            Item proxy = new Item(new Item.Settings());
+                            Registry.register(Registries.ITEM, pid, proxy);
+                            addProxyToCreativeTab(pid, new ItemStack(proxy), false);
+                            phantomProxyRegistered.incrementAndGet();
+                            LOG.info("phantom.proxy: registered 1.21.1 item " + pid
+                                    + " <- phantom id=" + id + " regName='" + regName + "'");
+                        }
+                    } catch (Throwable t) {
+                        phantomProxyFailed.incrementAndGet();
+                        LOG.error("phantom.proxy: FAILED to register proxy for "
+                                + java.util.Arrays.toString(facts) + " (not swallowed): " + t);
+                    }
+                }
+            }
+        } finally {
+            // no-fabric-api degraded path: restore the frozen/bound state the registries were in
+            // before we borrowed them (vanilla froze them at bootstrap; refreeze re-binds).
+            if (defrosting) {
+                refreeze(Registries.BLOCK);
+                refreeze(Registries.ITEM);
+                verifyProxyRegistryState();
+            }
+        }
+        phantomProxyAttempted = true;
+    }
+
+    private static boolean registriesAreFrozen() {
+        try {
+            Field f = findFrozenField(Registries.BLOCK);
+            return f != null && Boolean.TRUE.equals(f.get(Registries.BLOCK));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** MTN-TESTGAP-001 / COMPAT-003 degraded (no fabric-api): temporarily clear the vanilla "frozen"
+     *  flag on a registry so {@code Registry.register} accepts our bridge proxies instead of
+     *  throwing "This registry can't create intrusive holders". The registries were frozen by
+     *  vanilla {@code Bootstrap.initialize()} (nothing deferred it without fabric-api), so we
+     *  defrost, register, and {@code freeze()} them again immediately afterwards.
+     *
+     *  <p>Freezing also NULLS the private {@code intrusiveValueToEntry} map — that is exactly what
+     *  makes later registrations throw "This registry can't create intrusive holders" even after
+     *  clearing {@code frozen}. So the degraded path restores both: {@code frozen=false} AND a fresh
+     *  value->Reference map (the pre-freeze entries are tracked in {@code valueToEntry} already, so a
+     *  new map only serves the new proxy references). */
+    private static Field phantomFrozenField = null;
+    private static void defrost(Registry<?> r) {
+        try {
+            if (phantomFrozenField == null) phantomFrozenField = findFrozenField(r);
+            if (phantomIntrusiveField == null) phantomIntrusiveField = findIntrusiveField(r);
+            if (phantomFrozenField == null) throw new NoSuchFieldException("frozen");
+            if (phantomIntrusiveField == null) throw new NoSuchFieldException("intrusiveValueToEntry");
+            phantomFrozenField.setBoolean(r, false);
+            phantomIntrusiveField.set(r, new java.util.HashMap<Object, Object>());
+        } catch (Throwable t) {
+            LOG.error("phantom.proxy: defrost( " + r + " ) failed: " + t);
+        }
+    }
+    private static Field phantomIntrusiveField = null;
+    /** Resolve a private SimpleRegistry field from the runtime class hierarchy. The registry is
+     *  {@code net.minecraft.registry.SimpleRegistry} in the dev (yarn) classpath but
+     *  {@code net.minecraft.class_2370} with {@code field_36463}/{@code field_40584} under the
+     *  launcher (intermediary), so we probe both names up the superclass chain and type-check. */
+    private static Field findFrozenField(Object owner) {
+        return findSimpleRegistryField(owner, new String[]{"frozen", "field_36463"}, boolean.class);
+    }
+    private static Field findIntrusiveField(Object owner) {
+        return findSimpleRegistryField(owner, new String[]{"intrusiveValueToEntry", "field_40584"}, java.util.Map.class);
+    }
+    private static Field findSimpleRegistryField(Object owner, String[] names, Class<?> type) {
+        for (Class<?> c = owner.getClass(); c != null; c = c.getSuperclass()) {
+            for (String n : names) {
+                try {
+                    Field f = c.getDeclaredField(n);
+                    if (type.isAssignableFrom(f.getType())) {
+                        f.setAccessible(true);
+                        return f;
+                    }
+                } catch (NoSuchFieldException ignore) { }
+            }
+        }
+        return null;
+    }
+    private static void refreeze(Registry<?> r) {
+        try {
+            r.freeze();
+        } catch (Throwable t) {
+            LOG.warn("phantom.proxy: refreeze( " + r + " ) failed (swallowed): " + t);
+        }
+    }
+
+    /** MTN-TESTGAP-001 (degraded no-fabric-api path only): after the localized defrost/refreeze,
+     *  verify the bridged entries are consistent on the frozen registries — getKey and getEntry
+     *  round-trips and an iterate check — so the fallback did not leave the registries half-bound
+     *  (point: BuiltInRegistries/Registries lookups must see the new entries exactly as the
+     *  fabric-api path does). */
+    private static void verifyProxyRegistryState() {
+        try {
+            int checked = 0, missing = 0;
+            synchronized (phantomRegistryFacts) {
+                for (Object[] facts : phantomRegistryFacts) {
+                    Identifier pid = Identifier.of(String.valueOf(facts[1]), String.valueOf(facts[2]));
+                    boolean isBlock = Boolean.TRUE.equals(facts[0]);
+                    Registry<?> reg = isBlock ? Registries.BLOCK : Registries.ITEM;
+                    @SuppressWarnings({"unchecked", "rawtypes"})
+                    Registry<Object> regO = (Registry<Object>) reg;
+                    Object entry = reg.get(pid);
+                    if (entry == null) { missing++; LOG.error("phantom.verify: registry entry MISSING after refreeze: " + pid); continue; }
+                    Identifier keyBack = regO.getKey(entry).map(net.minecraft.registry.RegistryKey::getValue)
+                            .orElse(null);
+                    boolean viaEntry = reg.getEntry(pid).isPresent();
+                    if (keyBack == null || !pid.equals(keyBack) || !viaEntry) {
+                        missing++;
+                        LOG.error("phantom.verify: INCONSISTENT post-refreeze for " + pid
+                                + " getKey=" + keyBack + " getEntry=" + viaEntry);
+                    } else checked++;
+                }
+            }
+            LOG.info("phantom.verify: post-refreeze registry consistency OK — " + checked
+                    + " proxy entries round-trip via get/getKey/getEntry (missing/inconsistent=" + missing + ")");
+            // iterate the BLOCK + ITEM registries and confirm they enumerate (frozen iteration is safe).
+            long blocks = 0, items = 0;
+            for (Object ignored : Registries.BLOCK) blocks++;
+            for (Object ignored : Registries.ITEM) items++;
+            LOG.info("phantom.verify: frozen registries iterate fine — BLOCK size=" + blocks
+                    + " ITEM size=" + items + " (both registries re-frozen)");
+        } catch (Throwable t) {
+            LOG.error("phantom.verify: post-refreeze consistency check failed: " + t);
+        }
+    }
+
+    /** MTN-TESTGAP-001 / fabric-api degradation: creative tabs are populated through fabric-api's
+     *  ItemGroupEvents — the ONLY fabric-api touch in the bridge path, isolated in
+     *  {@link CreativeTabsBridge} so it is only loaded/used when fabric-api is present. Without
+     *  fabric-api we log a clear warning and skip tab population (the registry bridge still works —
+     *  that is what the COMPAT-003 freeze deferral is for). */
+    private static void addProxyToCreativeTab(Identifier pid, ItemStack stack, boolean isBlock) {
+        if (!fabricApiCreativeTabsAvailable()) {
+            LOG.warn("phantom.proxy: creative tab not populated for " + pid
+                    + " — fabric-api ItemGroupEvents absent (degraded: no creative-tab entry; the "
+                    + "block/item is still in the 1.21.1 registry via the bridge)");
+            return;
+        }
+        try {
+            CreativeTabsBridge.addToGroup(stack, isBlock);
+        } catch (Throwable t) {
+            LOG.warn("phantom.proxy: creative-tab population skipped for " + pid + " (swallowed): " + t);
+        }
+    }
+
+    private static volatile Boolean phantomFabricApiTabs = null;
+    private static boolean fabricApiCreativeTabsAvailable() {
+        Boolean v = phantomFabricApiTabs;
+        if (v == null) {
+            boolean present;
+            try {
+                Class.forName("net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents");
+                present = true;
+            } catch (Throwable t) {
+                present = false;
+            }
+            v = Boolean.valueOf(present);
+            phantomFabricApiTabs = v;
+            LOG.info("phantom.tabs: fabric-api ItemGroupEvents "
+                    + (present ? "present — creative tabs populated for bridged proxies"
+                               : "ABSENT — creative tabs skipped (degraded; registry bridge unaffected)"));
+        }
+        return v.booleanValue();
     }
 
     /** MTN-COMPAT-002-B: does a Throwable root-cause chain contain the LWJGL2 Sys.<clinit> JAWt
@@ -2086,5 +2304,45 @@ public class PhantomBridge implements ModInitializer {
             case "cake": return MapColor.PINK;
             default: return MapColor.STONE_GRAY;
         }
+    }
+
+    // ============================================================ MTN-TESTGAP-001 accessors
+    /** True once {@link #registerFabricProxies} has finished (success or failure) — the default-mode
+     *  smoke waits for this before asserting the invariants. */
+    private static volatile boolean phantomProxyAttempted = false;
+
+    public static boolean phantomProxyAttemptDone() {
+        return phantomProxyAttempted;
+    }
+
+    public static int phantomProxyRegisteredCount() {
+        return phantomProxyRegistered.get();
+    }
+
+    public static int phantomProxyFailedCount() {
+        return phantomProxyFailed.get();
+    }
+
+    public static boolean phantomRegistryWasFrozen() {
+        return phantomRegistryWasFrozenSeen;
+    }
+
+    public static boolean phantomDefrostTriggered() {
+        return phantomDefrostTriggered;
+    }
+
+    /** Snapshot of the captured 1.7.10 facts as {Identifier,isBlock} for the smoke's
+     *  registry-ids-present assertion (mirrors what registerFabricProxies actually bridged). */
+    public static List<Object[]> phantomCapturedEntries() {
+        List<Object[]> out = new java.util.ArrayList<>();
+        synchronized (phantomRegistryFacts) {
+            for (Object[] f : phantomRegistryFacts) {
+                out.add(new Object[]{
+                    Identifier.of(String.valueOf(f[1]), String.valueOf(f[2])),
+                    Boolean.TRUE.equals(f[0])
+                });
+            }
+        }
+        return out;
     }
 }
