@@ -199,6 +199,24 @@ public final class PhantomSmoke implements ClientModInitializer {
                         + "headless 1.7.10 gate; skipped-hard-dep mods=" + PhantomBridge.phantomSkippedHardMods()
                         + "; RED when the pre-filter is disabled or a heavy mod still crashes preinit)");
 
+        // (7) MTN-TE-BRIDGE-001 (A): tile-entity facts were captured for the bridged blocks. The
+        // world-driven smoke (real IronChest + mtnexample MyChest) must report hasTE=true with a
+        // class/id/inventory size; a dead probe or -Dphantom.breakTeCapture=true records hasTE=false.
+        java.util.List<String> teIds = PhantomBridge.phantomTeCapturedIds();
+        int teCount = PhantomBridge.phantomTeCapturedCount();
+        boolean teCaptureOk = teCount > 0;
+        StringBuilder teDetail = new StringBuilder("TE-bridged blocks=" + teIds + " (" + teCount + ")");
+        for (String tid : teIds) {
+            net.minecraft.util.Identifier pid = net.minecraft.util.Identifier.tryParse(tid);
+            Object[] tf = PhantomBridge.phantomTileEntityFacts(pid);
+            if (tf != null) {
+                teDetail.append(" | ").append(tid).append(" class=").append(tf[1])
+                        .append(" id=").append(tf[2]).append(" invSize=").append(tf[3]);
+            }
+        }
+        check("smoke.te_capture", teCaptureOk, teDetail.toString()
+                + " (RED when -Dphantom.breakTeCapture=true or no block exposes a TileEntity)");
+
         LOG.info("phantom.smoke: ============ RESULT: " + checks + " checks, " + failures + " FAILURES ============");
         if (failures > 0) {
             LOG.error("phantom.smoke: overall FAIL -> System.exit(" + EXIT_FAIL + ") (default-mode smoke RED)");

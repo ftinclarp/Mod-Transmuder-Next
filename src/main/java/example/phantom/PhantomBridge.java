@@ -1962,12 +1962,19 @@ public class PhantomBridge implements ModInitializer {
                         int light = 0;
                         try { light = ((Number) obj.getClass().getMethod("getLightValue").invoke(obj)).intValue(); } catch (Throwable t2) { }
                         String material = phantomMaterialName(cl, obj);
-                        Object[] facts = new Object[]{ true, sModid, sShort, id, full, unloc, hardness, resistance, light, material };
+                        // MTN-TE-BRIDGE-001 (A): tile-entity facts per captured block.
+                        // Facts layout extended: 10=hasTE(Boolean), 11=teClass(String),
+                        // 12=teId(String), 13=invSize(Integer, 0=unknown).
+                        TeFacts te = probeTileEntity(cl, obj);
+                        Object[] facts = new Object[]{ true, sModid, sShort, id, full, unloc, hardness, resistance, light,
+                                material, te.hasTE, te.teClass, te.teId, te.invSize };
                         synchronized (phantomRegistryFacts) { phantomRegistryFacts.add(facts); }
                         synchronized (seenBlockRegistryNames) { seenBlockRegistryNames.add(dedupeKey); }
                         LOG.info("phantom.registry: block " + sModid + ":" + sShort + " id=" + id
                                 + " full=" + full + " unlocalized=" + unloc + " hardness=" + hardness
                                 + " resistance=" + resistance + " light=" + light + " material=" + material);
+                        LOG.info("phantom.te: block " + sModid + ":" + sShort + " hasTE=" + te.hasTE
+                                + " class=" + te.teClass + " id=" + te.teId + " invSize=" + te.invSize);
                     } else {
                         int maxStack = 0;
                         try { maxStack = ((Number) obj.getClass().getMethod("getItemStackLimit").invoke(obj)).intValue(); } catch (Throwable t2) { }
@@ -1984,6 +1991,112 @@ public class PhantomBridge implements ModInitializer {
         } catch (Throwable t) {
             LOG.warn("phantom.registry: " + (isBlock ? "Block.blockRegistry" : "Item.itemRegistry")
                     + " scan failed (swallowed): " + t);
+        }
+    }
+
+    /** MTN-TE-BRIDGE-001 (A): tile-entity facts probed from one 1.7.10 block instance. */
+    static final class TeFacts {
+        boolean hasTE;
+        String teClass = "";
+        String teId = "";
+        int invSize = 0;
+    }
+
+    /** MTN-TE-BRIDGE-001 (A): probe whether a captured 1.7.10 block has a TileEntity and, if so,
+     *  its class / registry id / inventory size (if it implements IInventory). Never throws; a
+     *  failed probe records hasTE=false rather than losing the block. -Dphantom.breakTeCapture=true
+     *  intentionally records hasTE=false for every block (RED-proof hook for the TE-capture tests). */
+    private static TeFacts probeTileEntity(ClassLoader cl, Object block) {
+        TeFacts out = new TeFacts();
+        if (Boolean.parseBoolean(System.getProperty("phantom.breakTeCapture", "false"))) {
+            return out;
+        }
+        boolean hasTE = false;
+        try {
+            // 1.7.10 Block.hasTileEntity() is the canonical "does this block have a TE" probe.
+            Object r = block.getClass().getMethod("hasTileEntity").invoke(block);
+            hasTE = Boolean.TRUE.equals(r);
+        } catch (Throwable ignore) { }
+        Object instance = null;
+        try {
+            if (hasTE) {
+                // Prefer createTileEntity(World,int) (handles ITileEntityProvider / custom blocks),
+                // then ITileEntityProvider.createNewTileEntity (SRG func_149915_a on 1.7.10 mcp).
+                try {
+                    instance = block.getClass()
+                            .getMethod("createTileEntity", cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World"), int.class)
+                            .invoke(block, null, Integer.valueOf(0));
+                } catch (Throwable ignore) { }
+                if (instance == null) {
+                    for (String mn : new String[]{"createNewTileEntity", "func_149915_a"}) {
+                        try {
+                            instance = block.getClass()
+                                    .getMethod(mn, cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World"), int.class)
+                                    .invoke(block, null, Integer.valueOf(0));
+                            if (instance != null) break;
+                        } catch (Throwable ignore) { }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            LOG.debug("phantom.te: probe create failed for " + block.getClass().getName() + ": " + t);
+        }
+        if (instance == null) {
+            out.hasTE = hasTE;
+            return out;
+        }
+        out.hasTE = true;
+        out.teClass = instance.getClass().getName();
+        // TE registry id: 1.7.10 TileEntity.classToNameMap (class -> registry name), then GameRegistry.
+        try {
+            Field f = TileEntityNames.classToNameField(cl);
+            Object map = f.get(null);
+            if (map instanceof Map) {
+                Object id = ((Map<?, ?>) map).get(instance.getClass());
+                if (id != null) out.teId = String.valueOf(id);
+            }
+        } catch (Throwable ignore) { }
+        if (out.teId.isEmpty()) {
+            try {
+                Class<?> gr = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.registry.GameRegistry");
+                // GameRegistry.findUniqueIdentifierFor(block) -> modid + ":" + name, informational only.
+                Object uid = gr.getMethod("findUniqueIdentifierFor", cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block"))
+                        .invoke(null, block);
+                if (uid != null) {
+                    try {
+                        Object modId = uid.getClass().getField("modId").get(uid);
+                        Object name = uid.getClass().getField("name").get(uid);
+                        out.teId = String.valueOf(modId) + ":" + String.valueOf(name);
+                    } catch (Throwable ignore2) {
+                        out.teId = String.valueOf(uid);
+                    }
+                }
+            } catch (Throwable ignore) { }
+        }
+        // Inventory size if the TE implements IInventory (getSizeInventory or SRG func_70302_i_).
+        try {
+            for (String mn : new String[]{"getSizeInventory", "func_70302_i_"}) {
+                try {
+                    Object sz = instance.getClass().getMethod(mn).invoke(instance);
+                    if (sz instanceof Number) { out.invSize = ((Number) sz).intValue(); break; }
+                } catch (Throwable ignore) { }
+            }
+        } catch (Throwable ignore) { }
+        return out;
+    }
+
+    /** Reflective access to 1.7.10 TileEntity's private class-object -> registry-name map. */
+    private static final class TileEntityNames {
+        static Field classToNameField(ClassLoader cl) throws Exception {
+            Class<?> te = cl.loadClass("mtn.minecraft_layer.net.minecraft.tileentity.TileEntity");
+            for (String n : new String[]{"classToNameMap", "field_145765_b"}) {
+                try {
+                    Field f = te.getDeclaredField(n);
+                    f.setAccessible(true);
+                    return f;
+                } catch (NoSuchFieldException ignore) { }
+            }
+            throw new NoSuchFieldException("TileEntity.classToNameMap not found");
         }
     }
 
@@ -2391,6 +2504,79 @@ public class PhantomBridge implements ModInitializer {
         int c = s.lastIndexOf(':'); if (c >= 0) s = s.substring(c + 1);
         int k = s.lastIndexOf('/'); if (k >= 0) s = s.substring(k + 1);
         return s.replaceAll("[^a-z0-9_.-]", "_");
+    }
+
+    // ============================================================ MTN-TE-BRIDGE-001 helpers
+    /** Public wrapper around {@link #sanitize} for {@link MtnNbtBridge}. */
+    public static String sanitizePublic(String s) {
+        return sanitize(s);
+    }
+
+    /** Map a 1.21.1 host item id (e.g. {@code ironchest:blockironchest}) back to the numeric 1.7.10
+     *  registry id captured for that bridged mod entry, or -1 when unknown. */
+    public static int proxyItemNumericId(String hostId) {
+        if (hostId == null) return -1;
+        synchronized (phantomRegistryFacts) {
+            for (Object[] f : phantomRegistryFacts) {
+                String id = sanitize(String.valueOf(f[1])) + ":" + sanitize(String.valueOf(f[2]));
+                if (hostId.equals(id)) {
+                    try { return ((Number) f[3]).intValue(); } catch (Throwable ignore) { return -1; }
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** MTN-TE-BRIDGE-001 (A): true when the given captured proxy block id has a 1.7.10 TE. */
+    public static boolean phantomBlockHasTileEntity(Identifier pid) {
+        if (pid == null) return false;
+        String want = pid.getNamespace() + ":" + pid.getPath();
+        synchronized (phantomRegistryFacts) {
+            for (Object[] f : phantomRegistryFacts) {
+                if (f.length < 14 || !Boolean.TRUE.equals(f[0])) continue;
+                if (want.equals(f[1] + ":" + f[2])) return Boolean.TRUE.equals(f[10]);
+            }
+        }
+        return false;
+    }
+
+    /** Captured TE metadata for a bridged block: {hasTE, teClass, teId, invSize(Integer)}, or null. */
+    public static Object[] phantomTileEntityFacts(Identifier pid) {
+        if (pid == null) return null;
+        String want = pid.getNamespace() + ":" + pid.getPath();
+        synchronized (phantomRegistryFacts) {
+            for (Object[] f : phantomRegistryFacts) {
+                if (f.length < 14 || !Boolean.TRUE.equals(f[0])) continue;
+                if (want.equals(f[1] + ":" + f[2])) {
+                    return new Object[]{ f[10], f[11], f[12], f[13] };
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Count of captured TE-bridged blocks (for smoke/selftest assertions). */
+    public static int phantomTeCapturedCount() {
+        int n = 0;
+        synchronized (phantomRegistryFacts) {
+            for (Object[] f : phantomRegistryFacts) {
+                if (f.length >= 14 && Boolean.TRUE.equals(f[0]) && Boolean.TRUE.equals(f[10])) n++;
+            }
+        }
+        return n;
+    }
+
+    /** Captured TE-bridged block ids as strings ("ns:path") for assertions/debug. */
+    public static List<String> phantomTeCapturedIds() {
+        List<String> out = new ArrayList<>();
+        synchronized (phantomRegistryFacts) {
+            for (Object[] f : phantomRegistryFacts) {
+                if (f.length >= 14 && Boolean.TRUE.equals(f[0]) && Boolean.TRUE.equals(f[10])) {
+                    out.add(f[1] + ":" + f[2]);
+                }
+            }
+        }
+        return out;
     }
 
     private static MapColor fabricMapColor(String material) {
