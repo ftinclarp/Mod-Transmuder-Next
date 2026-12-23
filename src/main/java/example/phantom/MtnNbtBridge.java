@@ -216,25 +216,28 @@ public final class MtnNbtBridge {
         ClassLoader cl = PhantomBridge.phantomCL;
         if (el == null) return null;
         byte type = el.getType();
+        // NBT numeric tags are AbstractNbtNumber (NOT java.lang.Number), so cast through it.
+        net.minecraft.nbt.AbstractNbtNumber num = type >= TAG_BYTE && type <= TAG_DOUBLE
+                ? (net.minecraft.nbt.AbstractNbtNumber) el : null;
         switch (type) {
             case TAG_BYTE:
                 return cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTTagByte")
-                        .getConstructor(byte.class).newInstance(((Number) el).byteValue());
+                        .getConstructor(byte.class).newInstance(num.byteValue());
             case TAG_SHORT:
                 return cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTTagShort")
-                        .getConstructor(short.class).newInstance(((Number) el).shortValue());
+                        .getConstructor(short.class).newInstance(num.shortValue());
             case TAG_INT:
                 return cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTTagInt")
-                        .getConstructor(int.class).newInstance(((Number) el).intValue());
+                        .getConstructor(int.class).newInstance(num.intValue());
             case TAG_LONG:
                 return cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTTagLong")
-                        .getConstructor(long.class).newInstance(((Number) el).longValue());
+                        .getConstructor(long.class).newInstance(num.longValue());
             case TAG_FLOAT:
                 return cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTTagFloat")
-                        .getConstructor(float.class).newInstance(((Number) el).floatValue());
+                        .getConstructor(float.class).newInstance(num.floatValue());
             case TAG_DOUBLE:
                 return cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTTagDouble")
-                        .getConstructor(double.class).newInstance(((Number) el).doubleValue());
+                        .getConstructor(double.class).newInstance(num.doubleValue());
             case TAG_BYTE_ARRAY:
                 return cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTTagByteArray")
                         .getConstructor(byte[].class).newInstance((Object) ((NbtByteArray) el).getByteArray());
@@ -304,7 +307,8 @@ public final class MtnNbtBridge {
         try {
             ClassLoader cl = PhantomBridge.phantomCL;
             Class<?> cst = cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.CompressedStreamTools");
-            return cst.getMethod("read", java.io.DataInput.class)
+            // The layer declares read(DataInputStream) (NOT DataInput), so load the exact signature.
+            return cst.getMethod("read", java.io.DataInputStream.class)
                     .invoke(null, new java.io.DataInputStream(new java.io.ByteArrayInputStream(bytes)));
         } catch (Throwable t) {
             lastError = t;
@@ -335,6 +339,12 @@ public final class MtnNbtBridge {
             if (hostItem == null) {
                 lastError = new IllegalStateException("no 1.21.1 item for 1.7.10 item name=" + name);
                 return ItemStack.EMPTY;
+            }
+            if (Boolean.parseBoolean(System.getProperty("phantom.breakNbtRoundtrip", "false"))) {
+                // BREAK-PROOF: pretend the 1.7.10 stack carried no tag and no damage metadata, so
+                // the round-trip check (owner/tier/MtnDmg in custom_data) goes RED. Default is OFF.
+                tag = null;
+                damage = 0;
             }
             ItemStack host = new ItemStack(hostItem, Math.max(1, count));
             NbtCompound custom = new NbtCompound();

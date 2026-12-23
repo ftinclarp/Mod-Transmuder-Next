@@ -265,6 +265,9 @@ public final class PhantomSelftest implements ClientModInitializer {
         // (te.3) proxy BE persists across chunk save -> reload
         MtnTeChecks.persistence(mc, PhantomSelftest::checkE);
 
+        // (te.4) NBT / ItemStack round-trip 1.7.10 <-> 1.21.1
+        MtnTeChecks.nbtRoundTrip(mc, PhantomSelftest::checkE);
+
         // report + exit code
         LOG.info("phantom.selftest: ============ RESULT: " + checks + " checks, " + failures.size() + " FAILURES ============");
         if (!failures.isEmpty()) {

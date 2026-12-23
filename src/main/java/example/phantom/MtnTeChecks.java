@@ -60,6 +60,12 @@ public final class MtnTeChecks {
         LOG.info("phantom.selftest: " + s);
     }
 
+    private static String stackTrace(Throwable t) {
+        java.io.StringWriter sw = new java.io.StringWriter();
+        t.printStackTrace(new java.io.PrintWriter(sw));
+        return sw.toString();
+    }
+
     // ------------------------------------------------------------------ (3) persistence
 
     /**
@@ -264,6 +270,198 @@ public final class MtnTeChecks {
                     log("te.persist: cleanup at " + at + " state=" + world.getBlockState(at) + " be=" + after);
                     return world.getBlockState(at).isAir() && after == null;
                 }));
+    }
+
+    // ------------------------------------------------------------------ (4) NBT / ItemStack round-trip
+
+    /**
+     * Subtask (4): real 1.7.10 ItemStack (iron_ingot x17 damage 2, tag owner=MTN tier=3) is converted
+     * 1.7.10 -> 1.21.1 (host iron_ingot x17 + minecraft:custom_data with owner/tier/MtnDmg/MtnSource)
+     * and back (item/count/damage/tag restored, MtnDmg/MtnSource stripped); plus a synthetic tag of every
+     * NBT type survives {@code to1211 -> to1710 -> write1710 -> read1710 -> to1211} unchanged.
+     * RED with {@code -Dphantom.breakNbtRoundtrip=true} (stackTo1211 drops tag + damage).
+     */
+    public static void nbtRoundTrip(MinecraftClient mc, Checker c) {
+        log("===== (te.4) NBT / ItemStack round-trip 1.7.10 <-> 1.21.1 =====");
+        if (PhantomBridge.phantomCL == null) {
+            c.checkE("te.roundtrip.phantomCL", "the phantom 1.7.10 layer was not loaded (round-trip cannot run)",
+                    () -> false);
+            return;
+        }
+        final ClassLoader cl = PhantomBridge.phantomCL;
+        final Object[] stack1710Ref = { null };
+
+        c.checkE("te.roundtrip.build_1710_stack",
+                "could not build a real 1.7.10 ItemStack (getItemById(265) iron_ingot x17 damage 2 + tag owner/tier) on the phantom layer",
+                () -> {
+                    try {
+                        Class<?> itemCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item");
+                        Class<?> stackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
+                        Object item = itemCl.getMethod("getItemById", int.class).invoke(null, 265);
+                        Object reg = itemCl.getField("itemRegistry").get(null);
+                        Object name = reg.getClass().getMethod("getNameForObject", Object.class).invoke(reg, item);
+                        log("te.roundtrip: getItemById(265)=" + item + " registryName=" + name);
+                        if (item == null) return false;
+                        Object stack = stackCl.getConstructor(itemCl, int.class, int.class)
+                                .newInstance(item, 17, 2);
+                        Class<?> nbtCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTTagCompound");
+                        Object tag = nbtCl.getConstructor().newInstance();
+                        tag.getClass().getMethod("setString", String.class, String.class).invoke(tag, "owner", "MTN");
+                        tag.getClass().getMethod("setInteger", String.class, int.class).invoke(tag, "tier", 3);
+                        stack.getClass().getMethod("setTagCompound", nbtCl).invoke(stack, tag);
+                        int size = stack.getClass().getField("stackSize").getInt(stack);
+                        int dmg = ((Number) stack.getClass().getMethod("getItemDamage").invoke(stack)).intValue();
+                        log("te.roundtrip: built 1.7.10 stack size=" + size + " damage=" + dmg + " tag=" + tag);
+                        stack1710Ref[0] = stack;
+                        return size == 17 && dmg == 2 && "minecraft:iron_ingot".equals(String.valueOf(name));
+                    } catch (Throwable t) {
+                        LOG.error("phantom.selftest: te.roundtrip build_1710_stack threw", t);
+                        return false;
+                    }
+                });
+
+        final ItemStack[] hostRef = { ItemStack.EMPTY };
+        c.checkE("te.roundtrip.stack_to_1211",
+                "stackTo1211 did not map the 1.7.10 iron_ingot x17/damage2/tag stack to host iron_ingot x17 carrying custom_data owner/tier/MtnDmg/MtnSource",
+                () -> {
+                    ItemStack host = MtnNbtBridge.stackTo1211(stack1710Ref[0]);
+                    hostRef[0] = host;
+                    if (host.isEmpty()) {
+                        log("te.roundtrip: stackTo1211 -> EMPTY (lastError="
+                                + (MtnNbtBridge.lastError() == null ? "none" : MtnNbtBridge.lastError().getMessage()) + ")");
+                        return false;
+                    }
+                    NbtComponent nc = host.get(DataComponentTypes.CUSTOM_DATA);
+                    NbtCompound custom = nc == null ? null : nc.copyNbt();
+                    log("te.roundtrip: host=" + describe(host) + " custom=" + custom);
+                    return host.getCount() == 17 && host.getMaxCount() >= 17
+                            && Registries.ITEM.getId(host.getItem()).toString().equals("minecraft:iron_ingot")
+                            && custom != null && "MTN".equals(custom.getString("owner"))
+                            && custom.getInt("tier") == 3
+                            && custom.getInt(MtnNbtBridge.KEY_DAMAGE) == 2
+                            && "minecraft:iron_ingot".equals(custom.getString(MtnNbtBridge.KEY_SOURCE));
+                });
+
+        c.checkE("te.roundtrip.stack_to_1710",
+                "stackTo1710 did not restore the 1.7.10 iron_ingot x17 damage 2 with its tag (owner/tier) and MtnDmg/MtnSource stripped",
+                () -> {
+                    Object back = MtnNbtBridge.stackTo1710(hostRef[0]);
+                    if (back == null) {
+                        log("te.roundtrip: stackTo1710 -> null (lastError="
+                                + (MtnNbtBridge.lastError() == null ? "none" : stackTrace(MtnNbtBridge.lastError())) + ")");
+                        return false;
+                    }
+                    try {
+                        Class<?> itemCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item");
+                        int size = back.getClass().getField("stackSize").getInt(back);
+                        int dmg = ((Number) back.getClass().getMethod("getItemDamage").invoke(back)).intValue();
+                        Object tag = back.getClass().getMethod("getTagCompound").invoke(back);
+                        Object reg = itemCl.getField("itemRegistry").get(null);
+                        Object name = reg.getClass().getMethod("getNameForObject", Object.class)
+                                .invoke(reg, back.getClass().getMethod("getItem").invoke(back));
+                        String owner = tag == null ? null
+                                : (String) tag.getClass().getMethod("getString", String.class).invoke(tag, "owner");
+                        int tier = tag == null ? -1
+                                : ((Number) tag.getClass().getMethod("getInteger", String.class).invoke(tag, "tier")).intValue();
+                        boolean hasDmg = tag != null && (Boolean) tag.getClass()
+                                .getMethod("hasKey", String.class).invoke(tag, MtnNbtBridge.KEY_DAMAGE);
+                        boolean hasSrc = tag != null && (Boolean) tag.getClass()
+                                .getMethod("hasKey", String.class).invoke(tag, MtnNbtBridge.KEY_SOURCE);
+                        log("te.roundtrip: reverse size=" + size + " damage=" + dmg + " name=" + name
+                                + " owner=" + owner + " tier=" + tier + " hasMtnDmg=" + hasDmg + " hasMtnSrc=" + hasSrc);
+                        return size == 17 && dmg == 2 && "minecraft:iron_ingot".equals(String.valueOf(name))
+                                && "MTN".equals(owner) && tier == 3 && !hasDmg && !hasSrc;
+                    } catch (Throwable t) {
+                        LOG.error("phantom.selftest: te.roundtrip stack_to_1710 readback threw", t);
+                        return false;
+                    }
+                });
+
+        final NbtCompound[] synth21 = { null };
+        c.checkE("te.roundtrip.synth_to_1211",
+                "to1211 did not convert the synthetic 1.7.10 tag of every type (byte/short/int/long/float/double/string/byte[]/int[]/bool/list/compound)",
+                () -> {
+                    try {
+                        Object tag = buildSynthTag(cl);
+                        NbtCompound host = MtnNbtBridge.to1211(tag);
+                        synth21[0] = host;
+                        log("te.roundtrip: synth -> host " + host);
+                        if (host == null) return false;
+                        boolean listOk = host.getList("list", NbtElement.STRING_TYPE).size() == 2
+                                && "alpha".equals(host.getList("list", NbtElement.STRING_TYPE).getString(0))
+                                && "beta".equals(host.getList("list", NbtElement.STRING_TYPE).getString(1));
+                        return host.getByte("b") == 5 && host.getShort("s") == 300 && host.getInt("i") == 70000
+                                && host.getLong("l") == 1234567890123L && host.getFloat("f") == 1.5f
+                                && host.getDouble("d") == 2.25d && "MTN".equals(host.getString("str"))
+                                && host.getBoolean("bool")
+                                && Arrays.equals(host.getByteArray("bytes"), new byte[] { 1, 2, 3 })
+                                && Arrays.equals(host.getIntArray("ints"), new int[] { 4, 5, 6 })
+                                && listOk && "y".equals(host.getCompound("cmp").getString("x"))
+                                && host.getCompound("cmp").getInt("n") == 7;
+                    } catch (Throwable t) {
+                        LOG.error("phantom.selftest: te.roundtrip synth_to_1211 threw", t);
+                        return false;
+                    }
+                });
+
+        c.checkE("te.roundtrip.byte_roundtrip",
+                "the NBT byte round-trip (to1710 -> write1710 -> read1710 -> to1211) did not reproduce the converted compound exactly",
+                () -> {
+                    try {
+                        Object t1710 = MtnNbtBridge.to1710(synth21[0]);
+                        if (t1710 == null) {
+                            log("te.roundtrip: to1710 -> null (lastError="
+                                    + (MtnNbtBridge.lastError() == null ? "none" : stackTrace(MtnNbtBridge.lastError())) + ")");
+                            return false;
+                        }
+                        byte[] bytes = MtnNbtBridge.write1710(t1710);
+                        if (bytes == null) {
+                            log("te.roundtrip: write1710 -> null (lastError="
+                                    + (MtnNbtBridge.lastError() == null ? "none" : stackTrace(MtnNbtBridge.lastError())) + ")");
+                            return false;
+                        }
+                        Object t2 = MtnNbtBridge.read1710(bytes);
+                        NbtCompound host2 = MtnNbtBridge.to1211(t2);
+                        log("te.roundtrip: bytes=" + bytes.length + " host2=" + host2);
+                        return host2 != null && host2.equals(synth21[0]);
+                    } catch (Throwable t) {
+                        LOG.error("phantom.selftest: te.roundtrip byte_roundtrip threw", t);
+                        return false;
+                    }
+                });
+    }
+
+    /** Build a synthetic 1.7.10 NBTTagCompound containing every NBT type the layer supports. */
+    static Object buildSynthTag(ClassLoader cl) throws Exception {
+        Class<?> nbtCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTTagCompound");
+        Object tag = nbtCl.getConstructor().newInstance();
+        tag.getClass().getMethod("setByte", String.class, byte.class).invoke(tag, "b", (byte) 5);
+        tag.getClass().getMethod("setShort", String.class, short.class).invoke(tag, "s", (short) 300);
+        tag.getClass().getMethod("setInteger", String.class, int.class).invoke(tag, "i", 70000);
+        tag.getClass().getMethod("setLong", String.class, long.class).invoke(tag, "l", 1234567890123L);
+        tag.getClass().getMethod("setFloat", String.class, float.class).invoke(tag, "f", 1.5f);
+        tag.getClass().getMethod("setDouble", String.class, double.class).invoke(tag, "d", 2.25d);
+        tag.getClass().getMethod("setString", String.class, String.class).invoke(tag, "str", "MTN");
+        tag.getClass().getMethod("setBoolean", String.class, boolean.class).invoke(tag, "bool", true);
+        tag.getClass().getMethod("setByteArray", String.class, byte[].class).invoke(tag, "bytes", new byte[] { 1, 2, 3 });
+        tag.getClass().getMethod("setIntArray", String.class, int[].class).invoke(tag, "ints", new int[] { 4, 5, 6 });
+        // list of two strings (no LongArray on the layer)
+        Class<?> listCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTTagList");
+        Object list = listCl.getConstructor().newInstance();
+        Class<?> strCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTTagString");
+        java.lang.reflect.Method append = list.getClass().getMethod("appendTag",
+                cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTBase"));
+        append.invoke(list, strCl.getConstructor(String.class).newInstance("alpha"));
+        append.invoke(list, strCl.getConstructor(String.class).newInstance("beta"));
+        tag.getClass().getMethod("setTag", String.class,
+                cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTBase")).invoke(tag, "list", list);
+        // nested compound
+        Object cmp = nbtCl.getConstructor().newInstance();
+        cmp.getClass().getMethod("setString", String.class, String.class).invoke(cmp, "x", "y");
+        cmp.getClass().getMethod("setInteger", String.class, int.class).invoke(cmp, "n", 7);
+        tag.getClass().getMethod("setTag", String.class,
+                cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTBase")).invoke(tag, "cmp", cmp);
+        return tag;
     }
 
     /** Run a boolean body on the server thread and block the caller until it completes. */

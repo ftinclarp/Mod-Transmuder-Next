@@ -74,3 +74,19 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
   - RED proof `/tmp/te-selftest3-red.log`: `-Dphantom.breakTePersist=true` -> contents_on_disk + reload FAIL
     (Items.size=0, slots EMPTY); GREEN `/tmp/te-selftest3.log`: 35/35 PASS, exit 0.
   - Selftest count now 35 (was 28). Next: subtask (4) MtnNbtBridge full NBT/ItemStack round-trip + break hook.
+- 2026-12-24 subtask (4) NBT/ItemStack round-trip: DONE+verified (selftest 40/40 green, red proof).
+  - `MtnTeChecks.nbtRoundTrip` (render thread; phantomCL only, no server thread needed):
+    (a) real 1.7.10 stack: getItemById(265)=iron_ingot, ItemStack(item,17,2), tag owner=MTN/tier=3 ->
+        stackTo1211 -> host minecraft:iron_ingot x17, CUSTOM_DATA {owner,tier,MtnDmg:2,MtnSource:"minecraft:iron_ingot"};
+        stackTo1710 -> size 17, damage 2, tag owner/tier restored, MtnDmg/MtnSource stripped.
+    (b) synthetic NBTTagCompound (byte/short/int/long/float/double/string/byte[]/int[]/bool/list[2 strings]/nested cmp)
+        -> to1211 (all values checked) -> to1710 -> write1710 (159 bytes) -> read1710 -> to1211 -> deep-equal.
+  - BUGS FIXED in MtnNbtBridge (both were latent; only reachable via real runtime):
+    1. convert1211To1710 cast `((Number) el)` FAILS: 1.21.1 NBT numerics are `AbstractNbtNumber`, NOT
+       java.lang.Number -> ClassCastException on TAG_BYTE etc. Use `(AbstractNbtNumber) el`.xxxValue().
+    2. read1710 `getMethod("read", DataInput.class)` does NOT match the layer's `read(DataInputStream)`
+       (exact-param reflection) -> NoSuchMethodException -> returned null. Use DataInputStream.class.
+  - RED proof `/tmp/te-selftest4-red.log`: `-Dphantom.breakNbtRoundtrip=true` (stackTo1211 drops tag+damage)
+    -> stack_to_1211 + stack_to_1710 FAIL (custom only MtnSource); byte_roundtrip deliberately unaffected.
+  - GREEN `/tmp/te-selftest4.log`: 40/40 PASS, exit 0. Selftest count now 40 (was 35).
+  - Next: subtask (5) real IronChest TE import (snapshot 1.7.10 TE NBT -> host proxy BE) + break hook.
