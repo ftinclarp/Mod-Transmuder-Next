@@ -7,6 +7,7 @@ import org.slf4j.LoggerFactory;
 import net.minecraft.block.AbstractBlock;
 import net.minecraft.block.Block;
 import net.minecraft.block.MapColor;
+import net.minecraft.block.entity.BlockEntityType;
 import net.minecraft.item.BlockItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -2214,9 +2215,11 @@ public class PhantomBridge implements ModInitializer {
                             + "intrusive-holders crash. Creative-tab population is skipped (degraded).");
                     defrost(Registries.BLOCK);
                     defrost(Registries.ITEM);
+                    defrost(Registries.BLOCK_ENTITY_TYPE);
                 }
             }
         }
+        java.util.List<Block> teProxyBlocks = new ArrayList<>();
         try {
             synchronized (phantomRegistryFacts) {
                 for (Object[] facts : phantomRegistryFacts) {
@@ -2238,7 +2241,22 @@ public class PhantomBridge implements ModInitializer {
                                     .hardness(hardness)
                                     .resistance(resistance)
                                     .luminance(state -> light);
-                        Block proxy = new Block(bs);
+                        // MTN-TE-BRIDGE-001 (B): bridged blocks whose 1.7.10 block had a tile entity get
+                        // an MtnProxyBlock (BlockEntityProvider) + proxy BE inventory instead of a plain
+                        // Block. -Dphantom.teBridge=false opts out (plain Block, no BE).
+                        boolean hasTE = facts.length >= 14 && Boolean.TRUE.equals(facts[10]);
+                        boolean teBridgeOn = !"false".equalsIgnoreCase(System.getProperty("phantom.teBridge", "true"));
+                        Block proxy;
+                        if (hasTE && teBridgeOn) {
+                            int invSize = facts[13] instanceof Number ? ((Number) facts[13]).intValue() : 0;
+                            String teSrc = String.valueOf(facts[12]) + "|" + String.valueOf(facts[11]);
+                            proxy = new MtnProxyBlock(bs, invSize, teSrc);
+                            teProxyBlocks.add(proxy);
+                            LOG.info("phantom.te: proxy block " + pid + " is MtnProxyBlock invSize="
+                                    + ((MtnProxyBlock) proxy).getInvSize() + " teSource=" + teSrc);
+                        } else {
+                            proxy = new Block(bs);
+                        }
                         Registry.register(Registries.BLOCK, pid, proxy);
                         // MTN-MORE-TESTS-001 (gap 1): every bridged 1.7.10 block gets a 1.21.1 BockItem
                         // wired to the same proxy Block so /give <id> and the creative Inventory/Scan
@@ -2275,16 +2293,47 @@ public class PhantomBridge implements ModInitializer {
                     }
                 }
             }
+            // MTN-TE-BRIDGE-001 (B): one proxy BlockEntityType covering every MtnProxyBlock.
+            if (!teProxyBlocks.isEmpty()) {
+                try {
+                    Identifier beId = Identifier.of("phantom", "te_proxy");
+                    Block[] beBlocks = teProxyBlocks.toArray(new Block[0]);
+                    BlockEntityType.BlockEntityFactory<MtnProxyBlockEntity> factory =
+                            (pos, state) -> new MtnProxyBlockEntity(teProxyBeType, pos, state, 0, "");
+                    BlockEntityType<MtnProxyBlockEntity> beType =
+                            BlockEntityType.Builder.<MtnProxyBlockEntity>create(factory, beBlocks).build(null);
+                    Registry.register(Registries.BLOCK_ENTITY_TYPE, beId, beType);
+                    teProxyBeType = beType;
+                    phantomTeProxyBeTypeRegistered = true;
+                    LOG.info("phantom.te: registered BlockEntityType " + beId + " for " + beBlocks.length
+                            + " MtnProxyBlock(s)");
+                } catch (Throwable t) {
+                    LOG.error("phantom.te: FAILED to register te_proxy BlockEntityType (not swallowed): " + t);
+                }
+            }
         } finally {
             // no-fabric-api degraded path: restore the frozen/bound state the registries were in
             // before we borrowed them (vanilla froze them at bootstrap; refreeze re-binds).
             if (defrosting) {
                 refreeze(Registries.BLOCK);
                 refreeze(Registries.ITEM);
+                refreeze(Registries.BLOCK_ENTITY_TYPE);
                 verifyProxyRegistryState();
             }
         }
         phantomProxyAttempted = true;
+    }
+
+    /** MTN-TE-BRIDGE-001: the registered proxy BlockEntityType (null until registration). */
+    private static volatile BlockEntityType<MtnProxyBlockEntity> teProxyBeType = null;
+    private static volatile boolean phantomTeProxyBeTypeRegistered = false;
+
+    public static BlockEntityType<MtnProxyBlockEntity> teProxyBlockEntityType() {
+        return teProxyBeType;
+    }
+
+    public static boolean phantomTeProxyBeTypeRegistered() {
+        return phantomTeProxyBeTypeRegistered;
     }
 
     private static boolean registriesAreFrozen() {
@@ -2382,6 +2431,19 @@ public class PhantomBridge implements ModInitializer {
             }
             LOG.info("phantom.verify: post-refreeze registry consistency OK — " + checked
                     + " proxy entries round-trip via get/getKey/getEntry (missing/inconsistent=" + missing + ")");
+            // MTN-TE-BRIDGE-001: the proxy BlockEntityType must also round-trip on the frozen registry.
+            if (phantomTeProxyBeTypeRegistered) {
+                Identifier beId = Identifier.of("phantom", "te_proxy");
+                BlockEntityType<?> be = Registries.BLOCK_ENTITY_TYPE.get(beId);
+                boolean beKeyOk = be != null && Registries.BLOCK_ENTITY_TYPE.getKey(be)
+                        .map(k -> beId.equals(k.getValue())).orElse(false)
+                        && Registries.BLOCK_ENTITY_TYPE.getEntry(beId).isPresent();
+                LOG.info("phantom.verify: te_proxy BlockEntityType frozen lookup ok=" + beKeyOk
+                        + " (type=" + be + ")");
+                if (!beKeyOk) {
+                    LOG.error("phantom.verify: MISSING/INCONSISTENT te_proxy BlockEntityType after refreeze");
+                }
+            }
             // iterate the BLOCK + ITEM registries and confirm they enumerate (frozen iteration is safe).
             long blocks = 0, items = 0;
             for (Object ignored : Registries.BLOCK) blocks++;

@@ -32,3 +32,20 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
   - `MtnNbtBridge` fixed to compile: NBTTagList read via private `tagList` field; TAG_Long_Array reverse throws
     (no NBTTagLongArray in layer); helpers `PhantomBridge.sanitizePublic`, `proxyItemNumericId` added.
   - Next: subtask (2) MtnProxyBlockEntity + MtnProxyBlock + BE type registration.
+- 2026-12-23 subtask (2) proxy BE + block + registration: DONE+verified (smoke 8/8, `/tmp/te-smoke2.log`).
+  - `MtnProxyBlockEntity extends BlockEntity implements Inventory` (DefaultedList, size clamped 9..54, default 27);
+    NBT keys `MtnInvSize` (int), `MtnTeSource` (string), inventory via `Inventories.writeNbt/readNbt` under `Items`.
+    `-Dphantom.breakTePersist=true` skips Items read/write.
+  - `MtnProxyBlock extends Block implements BlockEntityProvider`; ctor `(Settings,int invSize,String teSource)`;
+    `createBlockEntity` uses `PhantomBridge.teProxyBlockEntityType()`.
+    `onUse` (server) -> `openContainer(player, be)` -> vanilla `GenericContainerScreenHandler` rows=size/9 (1..6),
+    `SimpleNamedScreenHandlerFactory`, display name `"MTN TE <teSource>"`. `-Dphantom.breakTeOpen=true` no-op.
+  - `PhantomBridge`: import BlockEntityType; `teProxyBlocks` collected; `phantom:te_proxy` BlockEntityType registered
+    after block loop (`BlockEntityType.Builder.create(factory, blocks).build(null)`); no-fabric path also defrost/refreeze
+    `Registries.BLOCK_ENTITY_TYPE`; `verifyProxyRegistryState` checks te_proxy lookup. Static accessors
+    `teProxyBlockEntityType()`, `phantomTeProxyBeTypeRegistered()`. `-Dphantom.teBridge=false` opt-out.
+  - `build.gradle` pjvm forwards added: teBridge, breakTePersist, breakNbtRoundtrip, breakTeCapture, breakTeImport,
+    breakTeOpen, breakTeSnapshot.
+  - Smoke log: 2 MtnProxyBlocks (`ironchest:blockironchest` invSize=54 teSource=`IronChest.IRON|cpw.mods.ironchest.TileEntityIronChest`,
+    `mtnexample:mychest_block` invSize=27 teSource=`mychest|com.mtn.example.MyChest`), `phantom:te_proxy` for 2 blocks; 8/8 PASS.
+  - Next: subtask (3) BE persistence save/reload selftest.
