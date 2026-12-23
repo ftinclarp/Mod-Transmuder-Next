@@ -84,6 +84,9 @@ fi
 if [ "${TITLE:-0}" = "0" ]; then
   echo "parity: RED — client never reached the title (did it crash?)"; RC=1
 fi
+if [ "$FABRIC_API" = "1" ] && ! grep -aq "ItemGroupEvents present — creative tabs populated" "$LATEST" 2>/dev/null; then
+  echo "parity: RED — fabric-api present but creative tabs not wired (ItemGroupEvents listener missing)"; RC=1
+fi
 if [ "$FABRIC_API" = "0" ] && ! grep -aq "creative tab not populated\|creative tabs skipped\|ItemGroupEvents ABSENT" "$LATEST" 2>/dev/null; then
   echo "parity: WARN — expected a fabric-api-absent/creative-tab warning but none logged"
 fi
