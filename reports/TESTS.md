@@ -3,12 +3,31 @@
 ## Headless selftest (1.21.1 host + 1.7.10 runtime)
 
 `scripts/run-headless.sh -Dphantom.runtimeOnly=true -Dphantom.selftest=true`
-→ **23/23 PASS, exit 0, clean `scheduleStop()`** (Xvfb, `ALSOFT_DRIVERS=null`).
-Last verified this session 2026-12-21 (also under the coverage agent — see COVERAGE.md).
+→ **44/44 PASS, exit 0, clean `scheduleStop()`** (Xvfb, `ALSOFT_DRIVERS=null`).
+Last verified 2026-12-24 (MTN-TE-BRIDGE-001 final matrix; also under the coverage agent — see COVERAGE.md).
 
 Checks: FML load to LoadComplete, registry capture and proxy registration, item/block creation,
 block placement + read-back (`world.placement[0..2]`), hand-item identity, Building Blocks /
-Ingredients / Search tab membership and geometry.
+Ingredients / Search tab membership and geometry, and the MTN-TE-BRIDGE-001 additions below
+(proxy-BE persistence save→reload, NBT/ItemStack round-trip, real IronChest import, container
+open/close). A world-driven run (`-Dphantom.world=...`) adds the real-TE import checks (same
+44 total; the plain run skips them cleanly).
+
+### NBT / TileEntity bridge across the host boundary (new, MTN-TE-BRIDGE-001)
+
+The host-side 44-check selftest now exercises the 1.7.10 ↔ 1.21.1 bridge end-to-end (see
+`MTN-TE-BRIDGE-001-VERIFY.md` / `TE-NOTES.md`):
+
+| # | check group | real behaviour checked | RED proof |
+|---|---|---|---|
+| a | `te.persist.*` (5) | place IronChest proxy + stage 5 iron ingots + tagged stack, `saveAll` flush, read the region `.mca` from disk, reload `BlockEntity.createFromNbt` | `-Dphantom.breakTePersist=true` → Items not saved → RED |
+| b | `te.roundtrip.*` (5) | real 1.7.10 iron_ingot x17 damage 2 + tag → `stackTo1211` → host custom_data → `stackTo1710`; synthetic all-types tag `to1211→to1710→write1710→read1710→to1211` | `-Dphantom.breakNbtRoundtrip=true` → RED |
+| c | `te.import.*` (4, world-driven only) | capture real IronChest TE `writeToNBT`, normalise Items ids, import into proxy BE, reverse sanity | `-Dphantom.breakTeImport=true` → RED |
+| d | `te.open.*` (4) | right-click proxy → `GenericContainerScreenHandler` rows=6 over the BE → `closeHandledScreen` | `-Dphantom.breakTeOpen=true` → RED |
+
+Honest scope: `te.open.*` proves the *server-side* open/handler wiring and close (plus packet
+sync); actual windowed client screen rendering and mouse interaction are a windowed-only manual
+check, not automated headlessly.
 
 ## World-driven scenario (coverage driver)
 

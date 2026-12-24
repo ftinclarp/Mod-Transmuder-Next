@@ -354,6 +354,31 @@ translate sources, wire layers, generate resources, validate build.
 
 ## Current port state (after batch 3)
 
+### Actual runtime architecture addendum (MTN-COMPAT / MTN-TE-BRIDGE-001)
+
+The sections below are the original stage-based proposal. The operative runtime (this repo, the
+Fabric 1.21.1 host) supersedes it with the **phantom bridge**:
+
+- One Fabric 1.21.1 host jar boots a relocated 1.7.10 + Forge runtime in-process (headless),
+  captures the loaded 1.7.10 mods' block/item registries, and auto-bridges every entry as a
+  1.21.1 proxy (namespaced by modid). **fabric-api 0.102.0+1.21.1 is a REQUIRED dependency** for
+  the primary cell (creative tabs via ItemGroupEvents, interop/tags, registry-sync freezing).
+  Without fabric-api the process is a **degraded fallback** (COMPAT-003 freeze-deferral keeps the
+  bridge up; must not crash and must warn clearly) — it is **not** a 13/13 parity target.
+- MTN-TE-BRIDGE-001 (first NBT/TileEntity bridge, 1.7.10 ↔ 1.21.1):
+  - TE capture: per bridged block, record `hasTE` + TE class/registry id + inventory size.
+  - Proxy BE: TE-bridged blocks are `MtnProxyBlock` (BlockEntityProvider) backed by one
+    `phantom:te_proxy` `BlockEntityType` / `MtnProxyBlockEntity` (DefaultedList, size 9–54)
+    persisted in the 1.21.1 chunk.
+  - `MtnNbtBridge`: 1.7.10 `ItemStack`/NBT ↔ 1.21.1 `ItemStack`+`minecraft:custom_data`
+    (`MtnDmg`/`MtnSource`), both directions, byte round-trip.
+  - `MtnTeImport`: real-data import of a captured 1.7.10 TileEntity snapshot into the proxy BE
+    (world-driven `-Dphantom.world`).
+  - Right-click opens a vanilla `GenericContainerScreenHandler` over the proxy BE.
+- The original "port Iron Chest to Fabric" pipeline below describes the abandoned static-port
+  approach; the bridge path replaces it (no per-mod porting — see README status block).
+
+
 Layer coverage: Bucket A is empty. All layer-tail classes and
 methods Iron Chest needs are present as stubs (with TODO(mtn-layer)
 markers).

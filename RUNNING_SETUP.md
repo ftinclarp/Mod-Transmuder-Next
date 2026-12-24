@@ -113,16 +113,17 @@ Mode flags (append to the same command):
   `mtn_example:*` entries in Building Blocks / Ingredients / Search tabs, places
   blocks, holds `mtn_example:myitem`, saves `run/screenshots/TOUCH-world.png`,
   clean `scheduleStop()`.
-- `-Dphantom.selftest=true` — 23-check assertion harness; exits 0 on PASS,
-  `System.exit(1)` on FAIL (forces a red `runClient`).
+- `-Dphantom.selftest=true` — 44-check assertion harness (MTN-TE-BRIDGE-001 adds the
+  TE/container checks: BE persistence save→reload, NBT/ItemStack round-trip, real IronChest
+  import, container open/close); exits 0 on PASS, `System.exit(1)` on FAIL (forces a red
+  `runClient`). A world-driven run (`-Dphantom.world=... -Dphantom.worldDriven=true`) also runs
+  the real-TE import checks (44 checks there too; the plain run skips them cleanly).
 - `-Dphantom.smoke=true` (MTN-TESTGAP-001, matrix B) — default-mode smoke (no runtimeOnly): asserts
   zero swallowed proxy failures, `registered == captured` (13 == 13), every captured 1.7.10 id
-  present in the 1.21.1 registries, and the freeze-timing invariant (mode-aware: reg-before-freeze
-  with fabric-api, derived defrost-fallback otherwise). Run fabric-less and flip the fallback to
-  reproduce/verify the intrusive-holders regression:
-  `./gradlew runClient -PnoFabricApi -Dphantom.smoke=true` (GREEN) vs
-  `... -PnoFabricApi -Dphantom.smoke=true -Dphantom.noDefrostFallback=true` (RED — the old
-  post-freeze behavior, 13/13 intrusive-holders failures).
+  present in the 1.21.1 registries, and the freeze-timing invariant. **fabric-api 0.102.0+1.21.1 is
+  a REQUIRED dependency** — the primary cell is the with-fabric-api run; a fabric-less run is only
+  a degradation smoke (must not crash and must log a clear "fabric-api required / creative tab not
+  populated" warning; 13/13 registration is NOT asserted there).
 - MTN-MORE-TESTS-001 additions to the smoke (now 7 checks) + proof hooks:
   - `smoke.block_items_are_blockitems` — every bridged block's 1.21.1 ITEM entry is a BlockItem
     wired to the same proxy block (proves /give + creative work). BREAK-proof: `-Dphantom.breakBlockItems=true`
@@ -148,6 +149,29 @@ Mode flags (append to the same command):
   Full coverage command (headless, under Xvfb):
   `scripts/run-headless.sh -Dphantom.runtimeOnly=true
   -Dphantom.coverage=true -Dphantom.touch=true -Dphantom.classDump=$PWD/reports/jacoco-dump`.
+
+### MTN-TE-BRIDGE-001 — 1.7.10 tile-entity → 1.21.1 container bridge
+
+First NBT/TileEntity bridge (1.7.10 ↔ 1.21.1), exercised by the 44-check selftest:
+
+- (a) **TE capture**: each captured 1.7.10 mod block records `hasTE` + TE class/registry id +
+  inventory size (`phantom.te: block ... hasTE=.. class=.. id=.. invSize=..`). IronChest
+  `cpw.mods.ironchest.TileEntityIronChest` → size 54; `mtnexample:mychest_block` → size 27.
+- (b) **proxy BlockEntity**: TE-bridged blocks are placed as `MtnProxyBlock` (BlockEntityProvider)
+  and get one `phantom:te_proxy` `BlockEntityType` backed by `MtnProxyBlockEntity` (DefaultedList,
+  size clamped 9–54). Its inventory persists in the real 1.21.1 chunk save and reloads.
+- (c) **NBT/ItemStack conversion** (`MtnNbtBridge`): 1.7.10 `ItemStack` (id/damage/tag) ↔ 1.21.1
+  `ItemStack` (+ `minecraft:custom_data` `{MtnDmg,MtnSource}`). Full tag/byte round-trip.
+- (d) **real-data import** (world-driven `-Dphantom.world=...`): snapshot the real IronChest TE
+  `writeToNBT`, normalise Items ids, convert and load into the proxy BE; reverse sanity.
+- (e) **container/GUI**: right-clicking the proxy block opens a vanilla
+  `GenericContainerScreenHandler` (rows = size/9) backed by the proxy BE. HEADLESS scope: the
+  selftest drives the server-side open/wiring/close + sync; the windowed client screen rendering
+  and mouse interaction remain a windowed-only manual check (not automated headlessly).
+- RED/GREEN proofs: `-Dphantom.breakTePersist` (BE skips Items), `-Dphantom.breakNbtRoundtrip`
+  (drops tag/damage), `-Dphantom.breakTeImport` (no import), `-Dphantom.breakTeOpen` (no open);
+  `-Dphantom.teBridge=false` opts out of proxying. See `reports/MTN-TE-BRIDGE-001-VERIFY.md` and
+  `reports/TE-NOTES.md`.
 
 The phantom window is **always hidden** while these modes run; only
 `-Dphantom.showWindow=true` reveals it (used for manual visual inspection, never
@@ -194,7 +218,7 @@ Notes verified on this host:
   backend so headless runs never open the host's real output device (previously
   `OpenAL initialized on device Logitech G PRO X Gaming Headset ...`). The 1.21.1
   **Sound engine still starts** (`OpenAL initialized on device No Output` /
-  `Sound engine started`) and selftest remains 23/23 PASS. Add `ALSOFT_DRIVERS=null`
+  `Sound engine started`) and selftest remains 44/44 PASS. Add `ALSOFT_DRIVERS=null`
   to any hand-written `xvfb-run ... env WAYLAND_DISPLAY= XDG_SESSION_TYPE=x11` line too.
 - **Hardware GL**: `Xvfb + glxinfo -B` reports NVIDIA RTX 3060, GL 4.6, direct
   rendering — no `LIBGL_ALWAYS_SOFTWARE` needed. LLVMpipe software rendering is

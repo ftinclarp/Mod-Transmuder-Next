@@ -1,6 +1,26 @@
 # Mod-Transmuder-Next
 
-Turning gold into mud. This even worse than original transmuder
+## Current project status (PARITY / MTN-TE-BRIDGE-001)
+
+This repo is the Fabric 1.21.1 **host** side of the MTN phantom bridge: it boots a relocated
+1.7.10 + Forge runtime in-process, captures the loaded 1.7.10 mods' registries, and auto-bridges
+every block/item into 1.21.1 (one proxy per 1.7.10 registry entry). MTN-TE-BRIDGE-001 adds the
+first **tile-entity → container bridge**: 1.7.10 blocks with a `TileEntity` become an
+`MtnProxyBlock` / `phantom:te_proxy` BlockEntity whose inventory persists in the 1.21.1 chunk,
+with NBT/ItemStack conversion in both directions (`MtnNbtBridge`) and a vanilla
+`GenericContainerScreenHandler` opened on right-click.
+
+- **fabric-api 0.102.0+1.21.1 is a REQUIRED dependency** (creative tabs via ItemGroupEvents,
+  interop/tags, registry-sync freezing). The primary parity cell is the with-fabric-api run.
+- Running **without** fabric-api is only a degradation smoke (must not crash, must log a clear
+  "fabric-api required / creative tab not populated" warning); it is **not** a 13/13 parity target
+  and is unsupported for parity.
+- See `RUNNING_SETUP.md` (build/run, 44-check selftest, TE-bridge flags), `docs/ARCHITECTURE.md`,
+  and `reports/MTN-TE-BRIDGE-001-VERIFY.md` / `reports/TE-NOTES.md` for the full matrix and
+  RED/GREEN proofs.
+
+The `--dry-run --config transmuder.json` CLI skeleton below is the legacy first-stage scaffold and
+is not the operative path.
 
 ## Build & Run (skeleton)
 

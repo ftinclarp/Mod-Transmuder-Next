@@ -8,16 +8,19 @@
 # which is itself a parity property: the default auto-launch must work with zero config).
 #
 # Cells (FABRIC_API env):
-#   FABRIC_API=1  parity with fabric-api        -> 13 proxies registered, 0 failures (tabs populated)
-#   FABRIC_API=0  parity WITHOUT fabric-api     -> COMPAT-003 freeze-deferral must kick in: registry
-#                 bridge still registers 13/13, 0 failures; creative-tab WARNING expected
-#                 (no fabric-api ItemGroupEvents); no crash. This is also the pre-fix reproduction
-#                 env: before the deferral fix every proxy threw "can't create intrusive holders".
+#   FABRIC_API=1  PRIMARY parity cell (REQUIRED, with fabric-api)  -> 13 proxies registered,
+#                 0 failures, creative tabs populated (tabs green).
+#   FABRIC_API=0  DEGRADATION cell (NOT a parity target; fabric-api is a REQUIRED dependency).
+#                 Only: no crash (title reached), 0 swallowed proxy failures, a clear
+#                 "fabric-api ... required / creative tab not populated" warning, and the bridge
+#                 still registers proxies (count > 0). 13/13 is NOT asserted here.
 #
 # Assertions (game log):
-#   * captured facts N == registered proxies N (count equality).
+#   * captured facts N == registered proxies N (count equality) — FABRIC_API=1 only.
 #   * zero "(swallowed)"/"FAILED to register proxy" lines.
 #   * client reached the title (Setting user present) -> it booted, did not crash.
+#   * FABRIC_API=1: creative tabs wired (ItemGroupEvents present).
+#   * FABRIC_API=0: a clear degraded/fabric-api-required warning was logged.
 # Exit 0 = green, 1 = red. Run:  FABRIC_API=1 scripts/launcher-parity-smoke.sh
 set -uo pipefail
 
@@ -68,6 +71,7 @@ CAPTURED=$(grep -ao "captured [0-9]* non-vanilla" "$LATEST" 2>/dev/null | grep -
 REGISTERED=$(grep -ac "phantom.proxy: registered" "$LATEST" 2>/dev/null)
 FAILED=$(grep -ac "FAILED to register proxy\|failed to register proxy" "$LATEST" 2>/dev/null)
 TITLE=$(grep -ac "Setting user" "$LATEST" 2>/dev/null)
+WARNED=$(grep -ac "creative tab not populated\|ItemGroupEvents absent\|fabric-api is required\|fabric-api.*required" "$LATEST" 2>/dev/null)
 
 echo "parity: captured=${CAPTURED:-?} registered=${REGISTERED:-0} failed=${FAILED:-0} title=${TITLE:-0}"
 
@@ -75,20 +79,35 @@ echo "parity: captured=${CAPTURED:-?} registered=${REGISTERED:-0} failed=${FAILE
 
 # --- 3) assertions --------------------------------------------------------------------------------
 RC=0
-if [ "${CAPTURED:-0}" != "${REGISTERED:-0}" ]; then
-  echo "parity: RED — registered (${REGISTERED}) != captured (${CAPTURED})"; RC=1
-fi
+# Common: no swallowed proxy failures; client booted to the title (did not crash).
 if [ "${FAILED:-1}" != "0" ]; then
   echo "parity: RED — ${FAILED} swallowed proxy failures (intrusive-holders bug / invariant violation)"; RC=1
 fi
 if [ "${TITLE:-0}" = "0" ]; then
   echo "parity: RED — client never reached the title (did it crash?)"; RC=1
 fi
-if [ "$FABRIC_API" = "1" ] && ! grep -aq "ItemGroupEvents present — creative tabs populated" "$LATEST" 2>/dev/null; then
-  echo "parity: RED — fabric-api present but creative tabs not wired (ItemGroupEvents listener missing)"; RC=1
-fi
-if [ "$FABRIC_API" = "0" ] && ! grep -aq "creative tab not populated\|creative tabs skipped\|ItemGroupEvents ABSENT" "$LATEST" 2>/dev/null; then
-  echo "parity: WARN — expected a fabric-api-absent/creative-tab warning but none logged"
+
+if [ "$FABRIC_API" = "1" ]; then
+  # PRIMARY parity cell (required): exact registration parity + creative tabs.
+  if [ "${CAPTURED:-0}" != "${REGISTERED:-0}" ]; then
+    echo "parity: RED — registered (${REGISTERED}) != captured (${CAPTURED})"; RC=1
+  fi
+  if [ "${REGISTERED:-0}" = "0" ]; then
+    echo "parity: RED — no proxies registered at all"; RC=1
+  fi
+  if ! grep -aq "ItemGroupEvents present — creative tabs populated" "$LATEST" 2>/dev/null; then
+    echo "parity: RED — fabric-api present but creative tabs not wired (ItemGroupEvents listener missing)"; RC=1
+  fi
+else
+  # DEGRADATION cell (not a parity target): the bridge must still come up and warn clearly.
+  if [ "${REGISTERED:-0}" = "0" ]; then
+    echo "parity: RED — degradation cell: bridge registered no proxies (0) — expected > 0 degraded"; RC=1
+  fi
+  if [ "${WARNED:-0}" = "0" ]; then
+    echo "parity: WARN — expected a fabric-api-absent/creative-tab warning but none logged"
+  else
+    echo "parity: degraded warning logged (fabric-api absent) — ok (degradation cell)"
+  fi
 fi
 
 # restore the fabric-api jar for the next cell

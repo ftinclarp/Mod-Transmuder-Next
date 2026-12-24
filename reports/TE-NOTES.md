@@ -126,3 +126,19 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
   - Selftest count now 44 (plain). WORLD-driven count also 44 (=40 non-import + 4 te.open; import adds 4 when
     world-driven -> 44 total, no import on plain).
   - All subtasks 1..6 DONE. Next: full matrix + docs + MTN-dist update + commit+push.
+
+## FINAL STATUS (2026-12-24)
+- Subtasks 1..6 DONE + committed (ee6e6e6, fe89154, c722b0f, 2e4b1fd, bb2f2f6 on main).
+- Full matrix GREEN (fabric-api REQUIRED primary cell; no-fabric = degradation only, not a parity
+  target — per user policy): selftest 44/44, world-driven selftest 44/44, smoke 8/8
+  (registered=13 captured=13 failed=0), launcher-parity FABRIC_API=1 13/13; fabric-less smoke 8/8
+  no-crash + warning; FABRIC_API=0 parity cell = degradation-only (no 13/13 assertion).
+- Parity cell note: without fabric-api, per-item "phantom.proxy: registered" log lines can be
+  dropped by concurrent raw-System.out interleaving (phantom Forge version-check) while the items
+  ARE registered (BlockItem models load). Not relevant to the required fabric-api cell.
+- Jar rebuilt (./gradlew remapJar) and copied to MTN-dist/mods/, run/mods/, launcher instance mods/.
+- Docs updated: README (status block), RUNNING_SETUP (44-check selftest, TE-bridge section,
+  fabric-api required), docs/ARCHITECTURE (runtime addendum), reports/TESTS (TE-bridge inventory),
+  MTN-dist/README.txt + launch-args.txt, reports/MTN-TE-BRIDGE-001-VERIFY.md (this task).
+- Honest gap: te.open/container headless proof = server-side open/wiring/close; windowed client
+  screen rendering/mouse interaction = windowed-only manual check (documented in VERIFY/TESTS).
