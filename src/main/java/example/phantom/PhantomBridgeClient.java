@@ -6,6 +6,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.rendereregistry.v1.BlockEntityRendererRegistry;
 import net.minecraft.client.gui.screen.TitleScreen;
 import net.minecraft.client.render.block.entity.ChestBlockEntityRenderer;
+import net.minecraft.client.render.block.entity.BlockEntityRenderer;
 import net.minecraft.client.util.ScreenshotRecorder;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemGroup;
@@ -51,10 +52,21 @@ public class PhantomBridgeClient implements ClientModInitializer {
         // finished its initial resource reload (so the bridged textures/models are actually reloaded).
         try {
             if (PhantomBridge.phantomTeProxyBeTypeRegistered()) {
-                BlockEntityRendererRegistry.INSTANCE.register(PhantomBridge.teProxyBlockEntityType(),
-                        ctx -> new ChestBlockEntityRenderer<>(ctx));
-                LOG.info("phantom.visual: registered vanilla ChestBlockEntityRenderer for phantom:te_proxy "
-                        + "(TE-proxy blocks now render as chests, not plain/missing cubes)");
+                // MTN-RENDER-001: real IronChest BER for the proxy chest blocks (tier texture, facing,
+                // animated lid). -Dphantom.breakChestRenderer=true restores the old vanilla renderer
+                // (RED proof for the BER registration check).
+                boolean breakBer = Boolean.parseBoolean(System.getProperty("phantom.breakChestRenderer", "false"));
+                if (breakBer) {
+                    BlockEntityRendererRegistry.INSTANCE.register(PhantomBridge.teProxyBlockEntityType(),
+                            ctx -> new ChestBlockEntityRenderer<>(ctx));
+                    LOG.warn("phantom.visual: BREAK-PROOF (-Dphantom.breakChestRenderer=true) -> registered old "
+                            + "vanilla ChestBlockEntityRenderer instead of MtnChestRenderer for phantom:te_proxy");
+                } else {
+                    BlockEntityRendererRegistry.INSTANCE.register(PhantomBridge.teProxyBlockEntityType(),
+                            ctx -> new MtnChestRenderer(ctx));
+                    LOG.info("phantom.visual: registered MtnChestRenderer (BER) for phantom:te_proxy "
+                            + "(tier texture textures/entity/chest/<tier>.png, facing + lid animation)");
+                }
             }
         } catch (Throwable t) {
             LOG.error("phantom.visual: BER registration failed: " + t);

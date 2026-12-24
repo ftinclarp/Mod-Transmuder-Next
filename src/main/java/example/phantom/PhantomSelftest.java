@@ -7,6 +7,7 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.MapColor;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.TitleScreen;
+import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemGroup;
 import net.minecraft.item.ItemGroups;
@@ -404,7 +405,26 @@ public final class PhantomSelftest implements ClientModInitializer {
                         net.minecraft.block.Block blk = net.minecraft.registry.Registries.BLOCK.get(
                                 net.minecraft.util.Identifier.of(b[0], b[1]));
                         net.minecraft.client.render.model.BakedModel bm = bms.getModel(blk.getDefaultState());
-                        if (bm == null || bm == missing || !hasRealSprite(bm)) {
+                        if (bm == null || bm == missing) {
+                            LOG.error("phantom.selftest: missing/empty bridged blockstate model " + b[0] + ":" + b[1]);
+                            return false;
+                        }
+                        // MTN-RENDER-001: a tiered chest proxy blockstate deliberately bakes to an
+                        // EMPTY model (geometry comes from the MtnChestRenderer BER); require a real
+                        // particle sprite there and a real-sprite quad model for everything else.
+                        boolean emptyChestProxy = (blk instanceof MtnProxyBlock pb && !pb.getChestTier().isEmpty());
+                        if (emptyChestProxy) {
+                            if (hasAnyQuad(bm)) {
+                                LOG.error("phantom.selftest: chest proxy blockstate still has cube geometry " + b[0] + ":" + b[1]);
+                                return false;
+                            }
+                            net.minecraft.client.texture.Sprite ps = bm.getParticleSprite();
+                            if (ps == null || ps.getContents() == null
+                                    || ps.getContents().getId().equals(net.minecraft.client.texture.MissingSprite.getMissingSpriteId())) {
+                                LOG.error("phantom.selftest: chest proxy empty model has missing particle sprite " + b[0] + ":" + b[1]);
+                                return false;
+                            }
+                        } else if (!hasAnyQuad(bm) || !hasRealSprite(bm)) {
                             LOG.error("phantom.selftest: missing/empty bridged blockstate model " + b[0] + ":" + b[1]);
                             return false;
                         }
@@ -423,8 +443,251 @@ public final class PhantomSelftest implements ClientModInitializer {
                     } catch (Throwable t) { return false; }
                 });
 
+        // MTN-RENDER-001: real chest BER rendering checks (tier texture extraction, BER registration,
+        // empty blockstate model, geometry scale, facing rotation, animated lid).
+        runRenderChecks(mc);
+
         // MTN-GUI-001: synchronous checks are done; the multi-tick 1.21.1 GUI phase is driven from
         // the tick handler's phase 3 (MtnGuiChecks.start/tick + finish()).
+    }
+
+    // ===================== MTN-RENDER-001: chest BER rendering checks =====================
+
+    /** Spy {@link net.minecraft.client.render.VertexConsumer} that records every transformed vertex position. */
+    private static final class SpyVC implements net.minecraft.client.render.VertexConsumer {
+        final List<float[]> positions = new ArrayList<>();
+        net.minecraft.client.render.RenderLayer layer;
+        // The vanilla ModelPart path calls the full vertex(...) default, which delegates to vertex(float,float,float).
+        @Override public net.minecraft.client.render.VertexConsumer vertex(float x, float y, float z) {
+            positions.add(new float[]{x, y, z});
+            return this;
+        }
+        @Override public net.minecraft.client.render.VertexConsumer color(int r, int g, int b, int a) { return this; }
+        @Override public net.minecraft.client.render.VertexConsumer texture(float u, float v) { return this; }
+        @Override public net.minecraft.client.render.VertexConsumer overlay(int u, int v) { return this; }
+        @Override public net.minecraft.client.render.VertexConsumer light(int u, int v) { return this; }
+        @Override public net.minecraft.client.render.VertexConsumer normal(float x, float y, float z) { return this; }
+    }
+
+    private static net.minecraft.client.render.VertexConsumerProvider spyProvider(SpyVC spy) {
+        return layer -> { spy.layer = layer; return spy; };
+    }
+
+    private static boolean unitBounds(SpyVC spy, float lo, float hi) {
+        if (spy.positions.size() < 48) return false;
+        for (float[] p : spy.positions) {
+            for (int i = 0; i < 3; i++) {
+                if (p[i] < lo || p[i] > hi) return false;
+            }
+        }
+        return true;
+    }
+
+    private static float[] bounds(SpyVC spy) {
+        float[] b = {Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
+        for (float[] p : spy.positions) {
+            for (int i = 0; i < 3; i++) {
+                if (p[i] < b[i]) b[i] = p[i];
+                if (p[i] > b[3 + i]) b[3 + i] = p[i];
+            }
+        }
+        return b;
+    }
+
+    private static boolean samePositions(SpyVC a, SpyVC b) {
+        if (a.positions.size() != b.positions.size()) return false;
+        for (int i = 0; i < a.positions.size(); i++) {
+            float[] p = a.positions.get(i), q = b.positions.get(i);
+            if (Math.abs(p[0] - q[0]) > 1e-4f || Math.abs(p[1] - q[1]) > 1e-4f || Math.abs(p[2] - q[2]) > 1e-4f) return false;
+        }
+        return true;
+    }
+
+    private static boolean maxDelta(SpyVC a, SpyVC b, double min) {
+        if (a.positions.size() != b.positions.size() || a.positions.isEmpty()) return false;
+        double m = 0.0;
+        for (int i = 0; i < a.positions.size(); i++) {
+            float[] p = a.positions.get(i), q = b.positions.get(i);
+            for (int k = 0; k < 3; k++) m = Math.max(m, Math.abs(p[k] - q[k]));
+        }
+        return m > min;
+    }
+
+    private static MtnProxyBlockEntity renderTestBe(MtnProxyBlock chest, net.minecraft.util.math.Direction facing) {
+        BlockState st = chest.getDefaultState().with(MtnProxyBlock.FACING, facing);
+        return new MtnProxyBlockEntity(PhantomBridge.teProxyBlockEntityType(), new BlockPos(0, 64, 0), st, 27,
+                "IronChest.IRON|cpw.mods.ironchest.TileEntityIronChest");
+    }
+
+    private static boolean isIronChestTexture(String path) {
+        try {
+            java.nio.file.Path gen = MtnVisual.generatedResourcesDir().resolve("assets/ironchest/textures/" + path);
+            if (!java.nio.file.Files.isRegularFile(gen)) return false;
+            byte[] genBytes = java.nio.file.Files.readAllBytes(gen);
+            java.nio.file.Path[] jars = {
+                    java.nio.file.Paths.get("mods/ironchest-1.7.10.jar"),
+                    java.nio.file.Paths.get("run/mods/ironchest-1.7.10.jar"),
+                    java.nio.file.Paths.get("../MTN-dist/mods/ironchest-1.7.10.jar"),
+                    java.nio.file.Paths.get("../../MTN-dist/mods/ironchest-1.7.10.jar"),
+            };
+            for (java.nio.file.Path jp : jars) {
+                if (!java.nio.file.Files.isRegularFile(jp)) continue;
+                try (java.util.jar.JarFile jf = new java.util.jar.JarFile(jp.toFile())) {
+                    java.util.jar.JarEntry e = jf.getJarEntry("assets/ironchest/textures/model/ironchest.png");
+                    if (e == null) continue;
+                    try (java.io.InputStream in = jf.getInputStream(e)) {
+                        byte[] src = in.readAllBytes();
+                        if (java.util.Arrays.equals(src, genBytes)) return true;
+                    }
+                }
+            }
+            return false; // generated copy exists but no source jar was found to compare against
+        } catch (Throwable t) {
+            LOG.error("phantom.selftest: isIronChestTexture threw " + t);
+            return false;
+        }
+    }
+
+    private static void runRenderChecks(MinecraftClient mc) {
+        final Block blk = Registries.BLOCK.get(Identifier.of("ironchest", "blockironchest"));
+        final MtnProxyBlock chest = blk instanceof MtnProxyBlock ? (MtnProxyBlock) blk : null;
+        checkE("render.chest_texture_extracted", "the IronChest tier texture model/ironchest.png was not copied to "
+                        + "assets/ironchest/textures/entity/chest/iron.png byte-identically "
+                        + "(-Dphantom.breakChestTexture=true RED proof)",
+                () -> isIronChestTexture("entity/chest/iron.png"));
+        checkE("render.chest_ber_registered", "the proxy BlockEntityType does not render through MtnChestRenderer "
+                        + "(-Dphantom.breakChestRenderer=true RED proof)",
+                () -> {
+                    if (chest == null) return false;
+                    MtnProxyBlockEntity be = renderTestBe(chest, net.minecraft.util.math.Direction.NORTH);
+                    try {
+                        return mc.getBlockEntityRenderDispatcher().get(be) instanceof MtnChestRenderer;
+                    } catch (Throwable t) {
+                        LOG.error("phantom.selftest: BER dispatcher lookup threw " + t);
+                        return false;
+                    }
+                });
+        checkE("render.chest_model_empty", "the chest proxy blockstate does not bake to an empty model "
+                        + "with a real particle sprite (-Dphantom.breakChestScale=true RED proof)",
+                () -> {
+                    if (chest == null) return false;
+                    BlockState st = chest.getDefaultState().with(MtnProxyBlock.FACING, net.minecraft.util.math.Direction.NORTH);
+                    net.minecraft.client.render.model.BakedModel bm = mc.getBakedModelManager().getBlockModels().getModel(st);
+                    if (bm == null || bm == mc.getBakedModelManager().getMissingModel()) return false;
+                    if (hasAnyQuad(bm)) return false;
+                    net.minecraft.client.texture.Sprite ps = bm.getParticleSprite();
+                    return ps != null && ps.getContents() != null
+                            && !ps.getContents().getId().equals(net.minecraft.client.texture.MissingSprite.getMissingSpriteId());
+                });
+        checkE("render.chest_geometry_scale", "the BER chest geometry is not a unit-sized chest model (bounds/spans) "
+                        + "(-Dphantom.breakChestScale=true RED proof)",
+                () -> {
+                    if (chest == null) return false;
+                    MtnProxyBlockEntity be = renderTestBe(chest, net.minecraft.util.math.Direction.NORTH);
+                    try {
+                        SpyVC spy = new SpyVC();
+                        new MtnChestRenderer().render(be, 0.0f, new MatrixStack(), spyProvider(spy), 0xF000F0, 0);
+                        if (spy.layer == null || !(spy.layer instanceof net.minecraft.client.render.RenderLayer.MultiPhase)) {
+                            // still validate geometry even if layer introspection changes
+                            LOG.warn("phantom.selftest: BER layer is not a MultiPhase RenderLayer: " + spy.layer);
+                        }
+                        if (spy.positions.size() < 48) return false;
+                        float[] b = bounds(spy);
+                        boolean ok = unitBounds(spy, -0.05f, 1.05f);
+                        float ex = b[3] - b[0], ey = b[4] - b[1], ez = b[5] - b[2];
+                        boolean spans = ex >= 0.4f && ex <= 1.05f && ey >= 0.3f && ey <= 1.05f && ez >= 0.4f && ez <= 1.05f;
+                        if (!ok || !spans) {
+                            LOG.error("phantom.selftest: BER chest bounds x[" + b[0] + "," + b[3] + "] y[" + b[1] + "," + b[4]
+                                    + "] z[" + b[2] + "," + b[5] + "] verts=" + spy.positions.size());
+                        }
+                        return ok && spans;
+                    } catch (Throwable t) {
+                        LOG.error("phantom.selftest: BER geometry render threw " + t);
+                        return false;
+                    }
+                });
+        checkE("render.chest_facing", "the BER ignores the block FACING state (north and east renders are identical) "
+                        + "(-Dphantom.breakChestFacing=true RED proof)",
+                () -> {
+                    if (chest == null) return false;
+                    try {
+                        MtnProxyBlockEntity n = renderTestBe(chest, net.minecraft.util.math.Direction.NORTH);
+                        MtnProxyBlockEntity e = renderTestBe(chest, net.minecraft.util.math.Direction.EAST);
+                        SpyVC sn = new SpyVC(), se = new SpyVC();
+                        new MtnChestRenderer().render(n, 0.0f, new MatrixStack(), spyProvider(sn), 0xF000F0, 0);
+                        new MtnChestRenderer().render(e, 0.0f, new MatrixStack(), spyProvider(se), 0xF000F0, 0);
+                        if (!unitBounds(sn, -0.05f, 1.05f) || !unitBounds(se, -0.05f, 1.05f)) return false;
+                        return !samePositions(sn, se) && maxDelta(sn, se, 0.05);
+                    } catch (Throwable t) {
+                        LOG.error("phantom.selftest: BER facing render threw " + t);
+                        return false;
+                    }
+                });
+        checkE("render.chest_lid", "the BER chest lid does not animate open/closed from the synced block event / "
+                        + "LidOpenable progress (-Dphantom.breakChestLid=true RED proof)",
+                () -> {
+                    if (chest == null) return false;
+                    try {
+                        MtnProxyBlockEntity be = renderTestBe(chest, net.minecraft.util.math.Direction.NORTH);
+                        SpyVC closed = new SpyVC();
+                        new MtnChestRenderer().render(be, 0.0f, new MatrixStack(), spyProvider(closed), 0xF000F0, 0);
+                        if (be.getAnimationProgress(0.0f) > 0.05f) {
+                            LOG.error("phantom.selftest: fresh BE lid progress not closed: " + be.getAnimationProgress(0.0f));
+                            return false;
+                        }
+                        if (!be.onSyncedBlockEvent(1, 1)) {
+                            LOG.error("phantom.selftest: onSyncedBlockEvent(1,1) returned false");
+                            return false;
+                        }
+                        for (int i = 0; i < 12; i++) be.stepLid();
+                        float openProgress = be.getAnimationProgress(1.0f);
+                        if (openProgress < 0.4f) {
+                            LOG.error("phantom.selftest: lid progress after 12 ticks = " + openProgress);
+                            return false;
+                        }
+                        SpyVC open = new SpyVC();
+                        new MtnChestRenderer().render(be, 1.0f, new MatrixStack(), spyProvider(open), 0xF000F0, 0);
+                        if (closed.positions.size() != open.positions.size()) {
+                            LOG.error("phantom.selftest: lid vertex count changed " + closed.positions.size() + " -> " + open.positions.size());
+                            return false;
+                        }
+                        // closed chest fills the unit block; an open lid legitimately swings above it
+                        if (!unitBounds(closed, -0.05f, 1.05f)) {
+                            float[] cb = bounds(closed);
+                            LOG.error("phantom.selftest: closed bounds x[" + cb[0] + "," + cb[3] + "] y[" + cb[1] + "," + cb[4] + "] z[" + cb[2] + "," + cb[5] + "] verts=" + closed.positions.size());
+                            return false;
+                        }
+                        float[] ob = bounds(open);
+                        // the vanilla lid model is 5px tall + 1px overhang and pivots at the back,
+                        // so its open-position bounds legitimately exceed the unit cube in y/z
+                        if (ob[0] < -0.05f || ob[3] > 1.05f || ob[2] < -0.05f || ob[5] > 1.4f
+                                || ob[1] < -0.05f || ob[4] > 1.65f) {
+                            LOG.error("phantom.selftest: open lid bounds out of range x[" + ob[0] + "," + ob[3]
+                                    + "] y[" + ob[1] + "," + ob[4] + "] z[" + ob[2] + "," + ob[5] + "]");
+                            return false;
+                        }
+                        double lidDelta = 0.0;
+                        for (int i = 0; i < open.positions.size(); i++) {
+                            float[] p = closed.positions.get(i), q = open.positions.get(i);
+                            if (q[1] > 0.55f) lidDelta = Math.max(lidDelta, Math.abs(q[2] - p[2]) + Math.abs(q[1] - p[1]));
+                        }
+                        if (lidDelta < 0.05) {
+                            LOG.error("phantom.selftest: lid vertex delta too small: " + lidDelta);
+                            return false;
+                        }
+                        if (!be.onSyncedBlockEvent(1, 0)) return false;
+                        for (int i = 0; i < 12; i++) be.stepLid();
+                        float closedProgress = be.getAnimationProgress(1.0f);
+                        if (closedProgress > 0.1f) {
+                            LOG.error("phantom.selftest: lid progress after close = " + closedProgress);
+                            return false;
+                        }
+                        return true;
+                    } catch (Throwable t) {
+                        LOG.error("phantom.selftest: BER lid render threw " + t);
+                        return false;
+                    }
+                });
     }
 
     /** A baked model is "resolved" only if it actually has geometry (missing models have none). */

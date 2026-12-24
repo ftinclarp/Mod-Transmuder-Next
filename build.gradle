@@ -182,7 +182,9 @@ tasks.named("runClient", JavaExec) {
     if (phantomWorldDriven != null && !phantomWorldDriven.isEmpty()) pjvm.add("-Dphantom.worldDriven=" + phantomWorldDriven)
     // MTN-TE-BRIDGE-001 test hooks (opt-out switch + break-proof hooks).
     for (String k : ["teBridge", "breakTePersist", "breakNbtRoundtrip", "breakTeCapture",
-                     "breakTeImport", "breakTeOpen", "breakTeSnapshot"]) {
+                     "breakTeImport", "breakTeOpen", "breakTeSnapshot",
+                     "breakChestTexture", "breakChestRenderer", "breakChestScale", "breakChestFacing",
+                     "breakChestLid"]) {
         def v = System.getProperty("phantom." + k)
         if (v != null && !v.isEmpty()) pjvm.add("-Dphantom." + k + "=" + v)
     }

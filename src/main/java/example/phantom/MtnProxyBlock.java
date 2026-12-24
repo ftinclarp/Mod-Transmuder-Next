@@ -4,9 +4,12 @@ import net.minecraft.block.AbstractBlock;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockEntityProvider;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.HorizontalFacingBlock;
 import net.minecraft.block.entity.BlockEntity;
+import net.minecraft.block.entity.BlockEntityTicker;
 import net.minecraft.block.entity.BlockEntityType;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.item.ItemPlacementContext;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.screen.GenericContainerScreenHandler;
@@ -14,6 +17,8 @@ import net.minecraft.screen.NamedScreenHandlerFactory;
 import net.minecraft.screen.ScreenHandlerType;
 import net.minecraft.screen.SimpleNamedScreenHandlerFactory;
 import net.minecraft.screen.ScreenHandlerFactory;
+import net.minecraft.state.StateManager;
+import net.minecraft.state.property.DirectionProperty;
 import net.minecraft.text.Text;
 import net.minecraft.util.ActionResult;
 import net.minecraft.util.hit.BlockHitResult;
@@ -33,13 +38,38 @@ import org.slf4j.LoggerFactory;
 public class MtnProxyBlock extends Block implements BlockEntityProvider {
     private static final Logger LOG = LoggerFactory.getLogger("phantom-te");
 
+    /** MTN-RENDER-001: horizontal facing property, used by the BER and blockstate variants. */
+    public static final DirectionProperty FACING = HorizontalFacingBlock.FACING;
+
     private final int invSize;
     private final String teSource;
+    private final String chestTier;
 
     public MtnProxyBlock(AbstractBlock.Settings settings, int invSize, String teSource) {
+        this(settings, invSize, teSource, "");
+    }
+
+    public MtnProxyBlock(AbstractBlock.Settings settings, int invSize, String teSource, String chestTier) {
         super(settings);
         this.invSize = MtnProxyBlockEntity.clampSize(invSize);
         this.teSource = teSource == null ? "" : teSource;
+        this.chestTier = chestTier == null ? "" : chestTier;
+        setDefaultState(this.stateManager.getDefaultState().with(FACING, net.minecraft.util.math.Direction.NORTH));
+    }
+
+    @Override
+    protected void appendProperties(StateManager.Builder<Block, BlockState> builder) {
+        builder.add(FACING);
+    }
+
+    @Override
+    public BlockState getPlacementState(ItemPlacementContext ctx) {
+        // MTN-RENDER-001: the chest front faces the placing player.
+        return getDefaultState().with(FACING, ctx.getHorizontalPlayerFacing().getOpposite());
+    }
+
+    public String getChestTier() {
+        return chestTier;
     }
 
     public int getInvSize() {
@@ -57,7 +87,23 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
             LOG.error("phantom.te: createBlockEntity called before te_proxy BlockEntityType was registered at " + pos);
             return null;
         }
-        return new MtnProxyBlockEntity(type, pos, state, invSize, teSource);
+        return new MtnProxyBlockEntity(type, pos, state, invSize, teSource, chestTier);
+    }
+
+    /** MTN-RENDER-001: ticks the BE lid animation + server-side viewer detection. */
+    @Override
+    public <T extends BlockEntity> BlockEntityTicker<T> getTicker(World world, BlockState state, BlockEntityType<T> type) {
+        return type == PhantomBridge.teProxyBlockEntityType()
+                ? (w, p, st, be) -> MtnProxyBlockEntity.tick(w, p, st, (MtnProxyBlockEntity) be)
+                : null;
+    }
+
+    /** MTN-RENDER-001: synced block event (type 1 = chest open/close) -> BE lid animator. */
+    @Override
+    protected boolean onSyncedBlockEvent(BlockState state, World world, BlockPos pos, int type, int data) {
+        BlockEntity be = world.getBlockEntity(pos);
+        if (be instanceof MtnProxyBlockEntity proxy) return proxy.onSyncedBlockEvent(type, data);
+        return super.onSyncedBlockEvent(state, world, pos, type, data);
     }
 
     @Override

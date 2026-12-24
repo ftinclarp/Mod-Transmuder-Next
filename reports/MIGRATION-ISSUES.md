@@ -340,3 +340,25 @@ Only the container inventory is bridged (`GenericContainerScreen` rows=size/9). 
 (IronChest `GuiChest` "two player inventory flags", crafting screens, `GuiInventory` interactions)
 are not reproduced on the 1.21.1 host; the 1.7.10 windowed `GuiChest` is evidenced separately.
 Deferred.
+
+## 26. MTN-RENDER-001: in-world IronChest chest renderer — COMPLETE
+
+Real chest BlockEntityRenderer (`MtnChestRenderer`) for the `ironchest:blockironchest` proxy:
+vanilla single-chest geometry (`ChestBlockEntityRenderer.getSingleTexturedModelData` bottom/lid/lock),
+1-block scale, blockstate `FACING` (placement faces the player), animated lid via
+`ChestLidAnimator`/`LidOpenable` (`getAnimationProgress`) driven by synced block event type 1.
+Tier texture `assets/ironchest/textures/entity/chest/iron.png` extracted byte-identically from
+`ironchest-1.7.10.jar` (`assets/ironchest/textures/model/ironchest.png`) into the generated
+runtime pack and bound by the BER (`textures/entity/chest/<tier>.png`, default tier = iron).
+Blockstate bakes to an EMPTY model (`blockironchest_empty.json`, particle sprite only) so no
+stretched cube overlaps the BER. Selftest 68/68 PASS (6 `render.chest_*` checks); non-tautological
+RED proofs pass (`breakChestRenderer`/`breakChestTexture` -> FAIL, revert -> PASS). Screenshots:
+reports/VISUAL-1211-chest-world.png, reports/GUI-1211-open.png, reports/GUI-1211-reopen.png.
+Dist jar `MTN-dist/mods/mod-transmuder-next.jar` refreshed.
+Residual gaps (deferred):
+- **Tier textures beyond iron** — only the iron tier texture is extracted/bound; per-tier binding
+  requires capturing each tier's `textures/model/<tier>chest.png` from the mod jar and metadata.
+- **Exact IronChest skin** — the BER binds the extracted tier sprite via `RenderLayer.getEntityCutout`;
+  a `CHEST_ATLAS`-bound tier sprite + hand-built chest element model would match the IronChest skin
+  exactly (currently the cube_all item icon uses the block texture fallback).
+- **Custom GUIs** — see item 25 (out of scope).

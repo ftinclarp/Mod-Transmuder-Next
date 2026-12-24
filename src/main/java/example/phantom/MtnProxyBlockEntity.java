@@ -4,6 +4,7 @@ import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.block.entity.BlockEntityType;
+import net.minecraft.block.entity.ChestLidAnimator;
 import net.minecraft.block.entity.LidOpenable;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.inventory.Inventories;
@@ -11,9 +12,12 @@ import net.minecraft.inventory.Inventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.registry.RegistryWrapper;
+import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.collection.DefaultedList;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.World;
+
+import java.util.List;
 
 /**
  * MTN-TE-BRIDGE-001: 1.21.1 proxy BlockEntity standing in for a bridged 1.7.10 tile entity.
@@ -30,29 +34,43 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
     public static final int DEFAULT_SIZE = 27;
     public static final String NBT_INV_SIZE = "MtnInvSize";
     public static final String NBT_TE_SOURCE = "MtnTeSource";
+    public static final String NBT_CHEST_TIER = "MtnChestTier";
 
     private DefaultedList<ItemStack> items;
     private int invSize;
     private String teSource;
+    /** MTN-RENDER-001: chest texture tier (e.g. "iron"); empty for non-chest TEs. */
+    private String chestTier;
+    /** MTN-RENDER-001: vanilla chest lid open/close animator (stepped in {@link #tick}). */
+    private final ChestLidAnimator lidAnimator = new ChestLidAnimator();
+    private boolean lastViewerOpen = false;
 
     public MtnProxyBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
         this(type, pos, state, 0, "");
     }
 
     public MtnProxyBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state, int invSize, String teSource) {
+        this(type, pos, state, invSize, teSource, "");
+    }
+
+    public MtnProxyBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state, int invSize, String teSource, String chestTier) {
         super(type, pos, state);
-        if (invSize <= 0) {
-            // recover from the block if possible (e.g. created through the no-arg-ish ctor)
-            if (state != null && state.getBlock() instanceof MtnProxyBlock) {
-                invSize = ((MtnProxyBlock) state.getBlock()).getInvSize();
-                if (teSource == null || teSource.isEmpty()) {
-                    teSource = ((MtnProxyBlock) state.getBlock()).getTeSource();
-                }
+        if (state != null && state.getBlock() instanceof MtnProxyBlock) {
+            MtnProxyBlock b = (MtnProxyBlock) state.getBlock();
+            if (invSize <= 0) {
+                invSize = b.getInvSize();
+                if (teSource == null || teSource.isEmpty()) teSource = b.getTeSource();
             }
+            if (chestTier == null || chestTier.isEmpty()) chestTier = b.getChestTier();
         }
         this.invSize = clampSize(invSize);
         this.teSource = teSource == null ? "" : teSource;
+        this.chestTier = chestTier == null ? "" : chestTier;
         this.items = DefaultedList.ofSize(this.invSize, ItemStack.EMPTY);
+    }
+
+    public String getChestTier() {
+        return chestTier;
     }
 
     public static int clampSize(int size) {
@@ -70,11 +88,52 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
         return teSource;
     }
 
-    /** MTN-VISUAL-001: LidOpenable — the vanilla ChestBlockEntityRenderer (registered for the proxy
-     *  BlockEntityType on the client) renders each proxy-TE block as a real chest (not a plain cube). */
+    /** MTN-RENDER-001: LidOpenable — MtnChestRenderer renders each chest-tier proxy TE with the
+     *  vanilla chest model + tier texture; this is the lid-open progress (0 closed .. 1 open).
+     *  -Dphantom.breakChestLid=true forces 0.0f (RED proof for the lid animation checks). */
     @Override
     public float getAnimationProgress(float tickDelta) {
-        return 0.0f; // closed chest
+        if (Boolean.parseBoolean(System.getProperty("phantom.breakChestLid", "false"))) return 0.0f;
+        return lidAnimator.getProgress(tickDelta);
+    }
+
+    /** MTN-RENDER-001: synced block event type 1 = chest open (data>0) / close. */
+    @Override
+    public boolean onSyncedBlockEvent(int type, int data) {
+        if (type == 1) {
+            if (Boolean.parseBoolean(System.getProperty("phantom.breakChestLid", "false"))) return true;
+            lidAnimator.setOpen(data > 0);
+            return true;
+        }
+        return super.onSyncedBlockEvent(type, data);
+    }
+
+    /** MTN-RENDER-001: steps the lid animator by one tick (public for the selftest). */
+    public void stepLid() {
+        lidAnimator.step();
+    }
+
+    /** MTN-RENDER-001: server-side viewer detection — any player whose open screen handler is
+     *  backed by this BE's inventory keeps the lid open; on a change, send synced block event 1. */
+    public static void tick(World world, BlockPos pos, BlockState state, MtnProxyBlockEntity be) {
+        be.lidAnimator.step();
+        if (world == null || world.isClient()) return;
+        boolean open = false;
+        if (world instanceof ServerWorld sw) {
+            List<net.minecraft.server.network.ServerPlayerEntity> players = sw.getPlayers();
+            for (int i = 0; i < players.size(); i++) {
+                net.minecraft.server.network.ServerPlayerEntity p = players.get(i);
+                if (p.currentScreenHandler instanceof net.minecraft.screen.GenericContainerScreenHandler h
+                        && h.getInventory() == be) {
+                    open = true;
+                    break;
+                }
+            }
+        }
+        if (open != be.lastViewerOpen) {
+            be.lastViewerOpen = open;
+            world.addSyncedBlockEvent(pos, state.getBlock(), 1, open ? 1 : 0);
+        }
     }
 
     @Override
@@ -144,6 +203,7 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
         super.writeNbt(nbt, registries);
         nbt.putInt(NBT_INV_SIZE, invSize);
         nbt.putString(NBT_TE_SOURCE, teSource);
+        nbt.putString(NBT_CHEST_TIER, chestTier);
         if (!Boolean.parseBoolean(System.getProperty("phantom.breakTePersist", "false"))) {
             Inventories.writeNbt(nbt, items, registries);
         }
@@ -161,6 +221,10 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
         }
         if (nbt.contains(NBT_TE_SOURCE)) {
             teSource = nbt.getString(NBT_TE_SOURCE);
+        }
+        if (nbt.contains(NBT_CHEST_TIER)) {
+            String savedTier = nbt.getString(NBT_CHEST_TIER);
+            if (savedTier != null && !savedTier.isEmpty()) chestTier = savedTier;
         }
         if (!Boolean.parseBoolean(System.getProperty("phantom.breakTePersist", "false"))) {
             Inventories.readNbt(nbt, items, registries);

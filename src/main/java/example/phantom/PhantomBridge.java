@@ -2277,7 +2277,7 @@ public class PhantomBridge implements ModInitializer {
                             }
                         }
                         Object[] facts = new Object[]{ true, sModid, sShort, id, full, unloc, hardness, resistance, light,
-                                material, te.hasTE, te.teClass, te.teId, te.invSize, resolvedName, icon };
+                                material, te.hasTE, te.teClass, te.teId, te.invSize, resolvedName, icon, te.chestTier };
                         synchronized (phantomRegistryFacts) { phantomRegistryFacts.add(facts); }
                         synchronized (seenBlockRegistryNames) { seenBlockRegistryNames.add(dedupeKey); }
                         LOG.info("phantom.registry: block " + sModid + ":" + sShort + " id=" + id
@@ -2285,7 +2285,8 @@ public class PhantomBridge implements ModInitializer {
                                 + " icon=" + icon + " hardness=" + hardness
                                 + " resistance=" + resistance + " light=" + light + " material=" + material);
                         LOG.info("phantom.te: block " + sModid + ":" + sShort + " hasTE=" + te.hasTE
-                                + " class=" + te.teClass + " id=" + te.teId + " invSize=" + te.invSize);
+                                + " class=" + te.teClass + " id=" + te.teId + " invSize=" + te.invSize
+                                + " chestTier='" + te.chestTier + "'");
                     } else {
                         int maxStack = 0;
                         try { maxStack = ((Number) obj.getClass().getMethod("getItemStackLimit").invoke(obj)).intValue(); } catch (Throwable t2) { }
@@ -2315,6 +2316,9 @@ public class PhantomBridge implements ModInitializer {
         String teClass = "";
         String teId = "";
         int invSize = 0;
+        /** MTN-RENDER-001: chest texture tier derived from the 1.7.10 TE's model texture
+         *  (IronChestType.getModelTexture() -> "ironchest.png" -> "iron"), empty when not a chest. */
+        String chestTier = "";
     }
 
     /** MTN-TE-BRIDGE-001 (A): probe whether a captured 1.7.10 block has a TileEntity and, if so,
@@ -2404,6 +2408,25 @@ public class PhantomBridge implements ModInitializer {
                 String title = resolveTeTitle(cl, instance, out.teId);
                 MtnVisual.CONTAINER_TITLES.put(out.teId, title);
                 LOG.info("phantom.visual: container title for teId=" + out.teId + " -> '" + title + "'");
+            }
+        } catch (Throwable ignore) { }
+        // MTN-RENDER-001: resolve the chest texture tier from the 1.7.10 TE's model texture
+        // (TileEntityIronChest.getType().getModelTexture() == "ironchest.png" -> tier "iron").
+        try {
+            if (!Boolean.parseBoolean(System.getProperty("phantom.breakChestTexture", "false"))) {
+                Object type = instance.getClass().getMethod("getType").invoke(instance);
+                if (type != null) {
+                    Object mt = type.getClass().getMethod("getModelTexture").invoke(type);
+                    if (mt instanceof String) {
+                        String base = ((String) mt).trim().toLowerCase(java.util.Locale.ROOT);
+                        if (base.endsWith(".png")) base = base.substring(0, base.length() - 4);
+                        if (base.endsWith("chest") && base.length() > 5) base = base.substring(0, base.length() - 5);
+                        if (!base.isEmpty()) out.chestTier = base;
+                    }
+                }
+            } else {
+                LOG.warn("phantom.te: BREAK-PROOF (-Dphantom.breakChestTexture=true) -> chestTier forced empty for "
+                        + out.teClass);
             }
         } catch (Throwable ignore) { }
         return out;
@@ -2702,10 +2725,13 @@ public class PhantomBridge implements ModInitializer {
                         if (hasTE && teBridgeOn) {
                             int invSize = facts[13] instanceof Number ? ((Number) facts[13]).intValue() : 0;
                             String teSrc = String.valueOf(facts[12]) + "|" + String.valueOf(facts[11]);
-                            proxy = new MtnProxyBlock(bs, invSize, teSrc);
+                            // MTN-RENDER-001: chest texture tier (facts[16]) -> proxy block -> BE -> BER.
+                            String chestTier = facts.length >= 17 && facts[16] != null ? String.valueOf(facts[16]) : "";
+                            proxy = new MtnProxyBlock(bs, invSize, teSrc, chestTier);
                             teProxyBlocks.add(proxy);
                             LOG.info("phantom.te: proxy block " + pid + " is MtnProxyBlock invSize="
-                                    + ((MtnProxyBlock) proxy).getInvSize() + " teSource=" + teSrc);
+                                    + ((MtnProxyBlock) proxy).getInvSize() + " teSource=" + teSrc
+                                    + " chestTier='" + ((MtnProxyBlock) proxy).getChestTier() + "'");
                         } else {
                             proxy = new Block(bs);
                         }

@@ -65,7 +65,9 @@ public final class MtnGuiChecks {
                     if (sp == null) return false;
                     BlockPos p = MtnTeChecks.pickSurfacePos(world, mc.player.getBlockPos(),
                             (float) Math.toRadians(mc.player.getYaw()), 9, 16);
-                    world.setBlockState(p, proxyBlock.getDefaultState(), 3);
+                    // MTN-RENDER-001: face the placed chest toward the player's view.
+                    world.setBlockState(p, proxyBlock.getDefaultState().with(MtnProxyBlock.FACING,
+                            sp.getHorizontalFacing().getOpposite()), 3);
                     BlockEntity be0 = world.getBlockEntity(p);
                     if (!(be0 instanceof MtnProxyBlockEntity)) return false;
                     MtnProxyBlockEntity b = (MtnProxyBlockEntity) be0;
