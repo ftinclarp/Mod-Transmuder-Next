@@ -113,11 +113,13 @@ Mode flags (append to the same command):
   `mtn_example:*` entries in Building Blocks / Ingredients / Search tabs, places
   blocks, holds `mtn_example:myitem`, saves `run/screenshots/TOUCH-world.png`,
   clean `scheduleStop()`.
-- `-Dphantom.selftest=true` — 44-check assertion harness (MTN-TE-BRIDGE-001 adds the
+- `-Dphantom.selftest=true` — 52-check assertion harness (MTN-TE-BRIDGE-001 adds the
   TE/container checks: BE persistence save→reload, NBT/ItemStack round-trip, real IronChest
-  import, container open/close); exits 0 on PASS, `System.exit(1)` on FAIL (forces a red
+  import, container open/close; MTN-GUI-001 adds the 8-check `gui1211.*` windowed-client screen
+  phase — render, slot visibility, transfer round-trip, close/reopen persist + screenshots);
+  exits 0 on PASS, `System.exit(1)` on FAIL (forces a red
   `runClient`). A world-driven run (`-Dphantom.world=... -Dphantom.worldDriven=true`) also runs
-  the real-TE import checks (44 checks there too; the plain run skips them cleanly).
+  the real-TE import checks (56 checks there; the plain run skips them cleanly).
 - `-Dphantom.smoke=true` (MTN-TESTGAP-001, matrix B) — default-mode smoke (no runtimeOnly): asserts
   zero swallowed proxy failures, `registered == captured` (13 == 13), every captured 1.7.10 id
   present in the 1.21.1 registries, and the freeze-timing invariant. **fabric-api 0.102.0+1.21.1 is
@@ -165,17 +167,53 @@ First NBT/TileEntity bridge (1.7.10 ↔ 1.21.1), exercised by the 44-check selft
 - (d) **real-data import** (world-driven `-Dphantom.world=...`): snapshot the real IronChest TE
   `writeToNBT`, normalise Items ids, convert and load into the proxy BE; reverse sanity.
 - (e) **container/GUI**: right-clicking the proxy block opens a vanilla
-  `GenericContainerScreenHandler` (rows = size/9) backed by the proxy BE. HEADLESS scope: the
-  selftest drives the server-side open/wiring/close + sync; the windowed client screen rendering
-  and mouse interaction remain a windowed-only manual check (not automated headlessly).
+  `GenericContainerScreenHandler` (rows = size/9) backed by the proxy BE. MTN-GUI-001 now drives
+  this through to the **rendered client screen** (windowed `GenericContainerScreen`, rows=6,
+  slot 0 content, `quickMove` transfer round-trip, close/reopen persist) — see below.
 - RED/GREEN proofs: `-Dphantom.breakTePersist` (BE skips Items), `-Dphantom.breakNbtRoundtrip`
-  (drops tag/damage), `-Dphantom.breakTeImport` (no import), `-Dphantom.breakTeOpen` (no open);
+  (drops tag/damage), `-Dphantom.breakTeImport` (no import), `-Dphantom.breakTeOpen` (no open;
+  also the 1.21.1 GUI RED proof);
   `-Dphantom.teBridge=false` opts out of proxying. See `reports/MTN-TE-BRIDGE-001-VERIFY.md` and
   `reports/TE-NOTES.md`.
 
-The phantom window is **always hidden** while these modes run; only
-`-Dphantom.showWindow=true` reveals it (used for manual visual inspection, never
-in automation).
+The phantom window is **hidden** by default (`-Dphantom.showWindow` unset → headless). MTN-GUI-001
+explicitly sets `-Dphantom.showWindow=true` to open the real 1.7.10 window on the Xvfb display for
+the windowed GUI evidence.
+
+### MTN-GUI-001 — windowed container GUI on BOTH runtimes (Xvfb only, never `:0`)
+
+Two windowed GUI proofs; details + RED/GREEN logs in `reports/MTN-GUI-001-VERIFY.md`.
+
+**Side A — 1.21.1 host `GenericContainerScreen`** (plain fabric selftest):
+
+```sh
+scripts/run-headless.sh -Dphantom.runtimeOnly=true -Dphantom.selftest=true
+```
+
+The selftest is now 52 checks: the new `gui1211.*` phase renders the packet-opened
+`GenericContainerScreen`, asserts rows=6 + visible 5-iron slot 0, does a `quickMove` transfer
+round-trip, close/reopen persistence, and writes `reports/GUI-1211-open.png` /
+`reports/GUI-1211-reopen.png`. RED: `-Dphantom.breakTeOpen=true` → 8 FAILURES, exit 1.
+The selftest calls `glfwSwapInterval(0)` on the first tick — under Xvfb the GLFW swap would
+otherwise stall (~10 s of continuous rendering) once the run no longer stops immediately.
+
+**Side B — 1.7.10 windowed `GuiChest` on the real IronChest TileEntity**:
+
+```sh
+scripts/run-headless.sh -Dphantom.world=12345 -Dphantom.worldDriven=true \
+  -Dphantom.showWindow=true -Dphantom.gui1710=true -Dphantom.idle_secs=40
+```
+
+The 1.7.10 client opens a real LWJGL2 window on the Xvfb DISPLAY and a real `GuiChest` backed by
+the driven-world 54-slot IronChest TE (explicitly-allowed `displayGuiScreen` fallback; real
+`Block.onBlockActivated` needs a client-side player the directly-driven server lacks). Asserts the
+GuiChest is the active screen (90-slot container), transfers 5 iron chest→player→chest on the
+GuiChest's container, closes cleanly, and writes `reports/GUI-1710-chest.png` (1.7.10 framebuffer)
+plus `reports/GUI-both-windows.png` (ffmpeg x11grab — the 1.21.1 host window AND the 1.7.10 chest
+window on the same Xvfb, none on `:0`). RED: `-Dphantom.breakGui1710=true` (skips the open) →
+`gui1710: overall FAIL (result=break-skipped)` → exit 1. When `gui1710` is armed the headless
+GuiChest/family coverage is skipped so its screens do not overwrite the windowed chest on the
+single shared 1.7.10 client.
 
 ### Local run state required by the selftest/touch modes
 

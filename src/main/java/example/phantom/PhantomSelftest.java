@@ -54,6 +54,7 @@ public final class PhantomSelftest implements ClientModInitializer {
     }
 
     private static boolean brokenMode = false;
+    private static boolean vsyncOff = false;
 
     private static void register() {
         final long startMs = System.currentTimeMillis();
@@ -62,12 +63,23 @@ public final class PhantomSelftest implements ClientModInitializer {
         LOG.info("phantom.selftest: armed (-Dphantom.selftest=true); waiting for TitleScreen");
 
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
-            if (phase[0] >= 3) return;
+            if (phase[0] > 3) return;
             long elapsed = System.currentTimeMillis() - startMs;
             if (elapsed > 180_000L) {
                 LOG.error("phantom.selftest: TIMEOUT after " + elapsed + "ms in phase " + phase[0] + " -> FAIL (exit " + EXIT_FAIL + ")");
                 System.exit(EXIT_FAIL);
                 return;
+            }
+            // MTN-GUI-001: disable the GLFW swap interval so the headless Xvfb GLX swap does not
+            // block waiting for a vblank that Xvfb never delivers (blocked glfwSwapBuffers ~10s in).
+            if (!vsyncOff) {
+                try {
+                    org.lwjgl.glfw.GLFW.glfwSwapInterval(0);
+                    LOG.info("phantom.selftest: glfwSwapInterval(0) applied");
+                } catch (Throwable t) {
+                    LOG.warn("phantom.selftest: glfwSwapInterval failed: " + t);
+                }
+                vsyncOff = true;
             }
             tickInPhase[0]++;
             switch (phase[0]) {
@@ -95,6 +107,26 @@ public final class PhantomSelftest implements ClientModInitializer {
                 case 2: {
                     if (tickInPhase[0] == 20) {
                         runAll(mc);
+                        // MTN-GUI-001: the 1.21.1 container GUI phase is multi-tick (packet-opened
+                        // screen + a rendered frame + screenshots), so hand over to phase 3.
+                        MtnGuiChecks.start(mc);
+                        phase[0] = 3;
+                        tickInPhase[0] = 0;
+                    }
+                    break;
+                }
+                case 3: {
+                    int r = MtnGuiChecks.tick(mc, tickInPhase[0]);
+                    if (r >= 0) { // 1 = done-ok, 0 = done-fail
+                        if (r != 1) {
+                            LOG.error("phantom.selftest: gui1211 state machine failed -> FAIL");
+                            failures.add("gui1211 : state machine failed");
+                        }
+                        finish(mc);
+                    } else if (tickInPhase[0] > 400) {
+                        LOG.error("phantom.selftest: gui1211 phase TIMEOUT -> FAIL");
+                        failures.add("gui1211 : timeout");
+                        finish(mc);
                     }
                     break;
                 }
@@ -105,10 +137,10 @@ public final class PhantomSelftest implements ClientModInitializer {
 
     // ---- assertion helpers -------------------------------------------------
 
-    private static final List<String> failures = new ArrayList<>();
-    private static int checks = 0;
+    static final List<String> failures = new ArrayList<>();
+    static int checks = 0;
 
-    private static void check(String name, String wouldFailIf, boolean ok, String detail) {
+    static void check(String name, String wouldFailIf, boolean ok, String detail) {
         checks++;
         String status = ok ? "PASS" : "FAIL";
         LOG.info("phantom.selftest: [" + status + "] " + name + " — would fail if " + wouldFailIf + " — " + detail);
@@ -116,7 +148,7 @@ public final class PhantomSelftest implements ClientModInitializer {
     }
 
     /** Run a boolean assertion; if the body throws, print the exception and FAIL (no swallowing). */
-    private static void checkE(String name, String wouldFailIf, java.util.function.BooleanSupplier body) {
+    static void checkE(String name, String wouldFailIf, java.util.function.BooleanSupplier body) {
         try {
             check(name, wouldFailIf, body.getAsBoolean(), "computed ok");
         } catch (Throwable t) {
@@ -250,6 +282,9 @@ public final class PhantomSelftest implements ClientModInitializer {
                         Identifier got = Registries.BLOCK.getId(serverWorld.getBlockState(target).getBlock());
                         return want.equals(got);
                     });
+            // MTN-GUI-001: remove the probe blocks so the client never renders/meshes bridged proxy
+            // blocks after runAll (the render hangs on the first frame that meshes them under Xvfb).
+            serverWorld.setBlockState(target, net.minecraft.block.Blocks.AIR.getDefaultState());
         }
 
         // (d) main hand
@@ -274,7 +309,12 @@ public final class PhantomSelftest implements ClientModInitializer {
         // (te.6) right-click the proxy block -> vanilla container handler opened + closed
         MtnTeChecks.container(mc, PhantomSelftest::checkE);
 
-        // report + exit code
+        // MTN-GUI-001: synchronous checks are done; the multi-tick 1.21.1 GUI phase is driven from
+        // the tick handler's phase 3 (MtnGuiChecks.start/tick + finish()).
+    }
+
+    /** Report RESULT + failures, then exit 0 (clean) or 1 (RED). */
+    static void finish(MinecraftClient mc) {
         LOG.info("phantom.selftest: ============ RESULT: " + checks + " checks, " + failures.size() + " FAILURES ============");
         if (!failures.isEmpty()) {
             for (String f : failures) LOG.error("phantom.selftest: FAILED CHECK -> " + f);

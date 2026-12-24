@@ -169,6 +169,8 @@ public class PhantomBridge implements ModInitializer {
     private static final boolean GUI_INGAMEMENU_OPEN_ENABLED = true;
     /** MTN-COVERAGE-005: driver/check outcome ("pending" | "pass" | "fail..."). */
     static volatile String guiChestResult = "pending";
+    /** MTN-GUI-001 (side B): windowed GuiChest outcome. */
+    static volatile String gui1710Result = "pending";
     private static final sun.misc.Unsafe PHANTOM_UNSAFE = phantomUnsafe();
 
     /** MTN-WORKING-COVERAGE-002 GOAL 3 driver: -Dphantom.world=<seed> -> once the phantom 1.7.10
@@ -254,8 +256,14 @@ public class PhantomBridge implements ModInitializer {
                 // loads; prove its block can be PLACED and its TileEntity READ/WRITTEN on the
                 // driven 1.7.10 world (GameRegistry.findBlock -> setBlock -> getTileEntity).
                 exerciseRealModIronChest(cl, world);
-                // MTN-COVERAGE-005: headlessly open the relocated 1.7.10 GuiChest on the client thread.
-                exerciseGuiChest(cl, world);
+                // MTN-GUI-001 (side B): WINDOWED GuiChest on the real IronChest TileEntity (Xvfb, not :0).
+                // When armed, the headless GuiChest/Guifamily coverage is SKIPPED below so its
+                // screens do not overwrite the windowed GuiChest on the single shared 1.7.10 client.
+                exerciseGuiChestBridge(cl, world);
+                if (!"true".equalsIgnoreCase(System.getProperty("phantom.gui1710", "false"))) {
+                    // MTN-COVERAGE-005: headlessly open the relocated 1.7.10 GuiChest on the client thread.
+                    exerciseGuiChest(cl, world);
+                }
             } catch (Throwable t) {
                 Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
                 LOG.warn("phantom.world.actions: driver failed: " + c);
@@ -818,6 +826,234 @@ public class PhantomBridge implements ModInitializer {
                 try { System.exit(1); } catch (Throwable ignore) { }
             }
         }, "phantom-gui-chest").start();
+    }
+
+    /** MTN-GUI-001 (side B, windowed): open the relocated 1.7.10 {@code GuiChest} in the WINDOWED
+     *  phantom client ({@code -Dphantom.showWindow=true} -> real LWJGL2 window on the Xvfb DISPLAY —
+     *  never {@code :0}), backed by a REAL {@code IInventory}: the driven-world IronChest TileEntity
+     *  (placed by {@link #exerciseRealModIronChest}, 54 slots, 5 iron ingots in slot 0).
+     *
+     *  Real block-activation ({@code Block.onBlockActivated}) is NOT reachable here: the Integrated
+     *  WorldServer is driven directly from the host (no client-side player interaction path), so the
+     *  explicitly-allowed fallback is used — {@code Minecraft.displayGuiScreen(new GuiChest(playerInv,
+     *  ironChestTE))} on the client thread — with a REAL mod inventory rather than a synthetic one.
+     *  Asserts: {@code currentScreen instanceof GuiChest}, the open container is a real
+     *  {@code ContainerChest} with 54+36=90 slots, an item transfer chest-&gt;player + player-&gt;chest
+     *  round-trip via {@code Container.transferStackInSlot}, and closing the GUI leaves no
+     *  {@code currentScreen} (no crash). Takes a 1.7.10 framebuffer screenshot (the GUI lives on the
+     *  LWJGL2 framebuffer, invisible to the 1.21.1 recorder) and an ffmpeg x11grab of the whole
+     *  Xvfb DISPLAY showing BOTH host and 1.7.10 windows. Gate: {@code -Dphantom.gui1710=true}.
+     *  RED proof: {@code -Dphantom.breakGui1710=true} skips the {@code displayGuiScreen}. */
+    private static void exerciseGuiChestBridge(ClassLoader cl, Object world) {
+        if (!"true".equalsIgnoreCase(System.getProperty("phantom.gui1710", "false"))) {
+            LOG.info("gui1710: NOT armed (-Dphantom.gui1710 not true) -> skipped");
+            return;
+        }
+        boolean breakGui = "true".equalsIgnoreCase(System.getProperty("phantom.breakGui1710", "false"));
+        new Thread(() -> {
+            Thread.currentThread().setContextClassLoader(cl);
+            try {
+                Class<?> mcCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.Minecraft");
+                Object mc = mcCl.getMethod("getMinecraft").invoke(null);
+                if (mc == null) { LOG.warn("gui1710: no 1.7.10 Minecraft instance; skipped"); gui1710Result = "fail-no-mc"; return; }
+                Class<?> guiScreenCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.gui.GuiScreen");
+                Class<?> guiChestCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.gui.inventory.GuiChest");
+                Class<?> containerChestCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.ContainerChest");
+                Class<?> iInvCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.IInventory");
+                Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+                Class<?> entityPlayerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
+                Class<?> stackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
+
+                Method schedule = mcCl.getMethod("func_152344_a", Runnable.class);
+                Method display = mcCl.getMethod("displayGuiScreen", guiScreenCl);
+                Field fThePlayer = mcCl.getField("thePlayer");
+                Field fCurrentScreen = mcCl.getField("currentScreen");
+                Field fOpenContainer = entityPlayerCl.getField("openContainer");
+                Method transferStack = containerChestCl.getMethod("transferStackInSlot", entityPlayerCl, int.class);
+                Method slotGetStack = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.Slot")
+                        .getMethod("getStack");
+                Method slotIdx = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.Slot")
+                        .getMethod("getSlotIndex");
+
+                Runnable open = () -> {
+                    try {
+                        if (PHANTOM_UNSAFE == null) {
+                            LOG.warn("gui1710: SKIP — sun.misc.Unsafe unavailable (no --add-opens); cannot build player stub");
+                            gui1710Result = "pass-skip-unsafe";
+                            return;
+                        }
+                        Object[] stubArr = buildGuiPlayerStub(cl, world); // stub + playerInv (Unsafe stub)
+                        Object stub = stubArr[0];
+                        // The real 1.7.10 IronChest TileEntity drives the driven world (a single
+                        // IronChest = 27-slot IInventory). Stage 5 iron ingots in its slot 0 so the
+                        // GUI shows + transfers real content.
+                        Object te = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
+                                .invoke(world, 3, 65, 9);
+                        if (te == null) throw new IllegalStateException("no IronChest TileEntity at (3,65,9)");
+                        Object ironIngot = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item")
+                                .getMethod("getItemById", int.class).invoke(null, 265);
+                        Object ironStack = stackCl.getConstructor(
+                                cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item"), int.class, int.class)
+                                .newInstance(ironIngot, 5, 0);
+                        te.getClass().getMethod("setInventorySlotContents", int.class, stackCl)
+                                .invoke(te, 0, ironStack);
+                        Object chestInv = te; // TileEntityIronChest implements IInventory (27 slots)
+                        Object gui = guiChestCl.getConstructor(iInvCl, iInvCl).newInstance(stubArr[1], chestInv);
+                        // The transfer container wraps the SAME 54-slot TE (90 = 54 chest + 36 player).
+                        Object transferContainer = containerChestCl.getConstructor(iInvCl, iInvCl)
+                                .newInstance(stubArr[1], chestInv);
+                        LOG.info("gui1710: player stub ready; GuiChest(playerInv, IronChestTE@" + te.getClass().getName()
+                                + ") disp=" + (gui == null ? "null" : gui.getClass().getName()));
+                        if (!breakGui) {
+                            display.invoke(mc, gui);
+                            // GuiChest builds its OWN ContainerChest(playerInv, te) for display; point
+                            // thePlayer.openContainer at an equivalent wrapper so slot operations + the
+                            // 90-slot readback run against the REAL 54-slot IronChest TE.
+                            fOpenContainer.set(stub, transferContainer);
+                            LOG.info("gui1710: displayGuiScreen(GuiChest) invoked on 1.7.10 client thread; currentScreen="
+                                    + (fCurrentScreen.get(mc) == null ? "null" : fCurrentScreen.get(mc).getClass().getName())
+                                    + " openContainerSlots=" + ((java.util.List<?>) transferContainer.getClass()
+                                            .getField("inventorySlots").get(transferContainer)).size());
+                            gui1710Result = "opened";
+                        } else {
+                            LOG.error("gui1710: BREAK-PROOF GATE OFF — displayGuiScreen(GuiChest) was NOT called (RED proof)");
+                            gui1710Result = "break-skipped";
+                        }
+                    } catch (Throwable t) {
+                        LOG.error("gui1710: open task failed: " + t + " (cause=" + t.getCause() + ")", t);
+                        gui1710Result = "fail-open:" + t;
+                    }
+                };
+                schedule.invoke(mc, open);
+
+                // keep the GUI on the WINDOWED client while it renders frames
+                Thread.sleep(6500L);
+
+                Runnable check = () -> {
+                    try {
+                        long t0 = System.currentTimeMillis();
+                        Object cur = fCurrentScreen.get(mc);
+                        boolean isChest = cur != null && guiChestCl.isInstance(cur);
+                        // Operate on the GuiChest's OWN container (GuiContainer.inventorySlots) — it
+                        // wraps the real 54-slot IronChest TE, so the readback + transfer are faithful.
+                        Class<?> guiContainerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.gui.inventory.GuiContainer");
+                        Object gcContainer = isChest ? findField(guiContainerCl, "inventorySlots").get(cur) : null;
+                        int slotCount = -1;
+                        java.util.List<?> gcSlots = null;
+                        if (gcContainer != null) {
+                            gcSlots = (java.util.List<?>) gcContainer.getClass().getField("inventorySlots").get(gcContainer);
+                            slotCount = gcSlots.size();
+                        }
+                        Object player = fThePlayer.get(mc);
+                        LOG.info("gui1710.assert[t=" + (System.currentTimeMillis() - t0) + "ms from check start]: currentScreen="
+                                + (cur == null ? "null" : cur.getClass().getName())
+                                + " instanceof GuiChest=" + isChest
+                                + " guiContainerSlots=" + slotCount);
+                        // transfer round-trip on the GuiChest's container: chest slot 0 (5 iron) -> player, then back
+                        boolean transferOk = false;
+                        String transferDetail = "";
+                        if (gcContainer != null && player != null) {
+                            Object ironIngot = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item")
+                                    .getMethod("getItemById", int.class).invoke(null, 265);
+                            transferStack.invoke(gcContainer, player, 0); // move chest slot0 -> player inv
+                            // player-inventory slots start right after the chest slots (size-36 for a 27-slot chest)
+                            int startIdx = gcSlots.size() - 36;
+                            int playerIdx = findIronStackSlot(gcSlots, slotIdx, slotGetStack, ironIngot, startIdx, gcSlots.size());
+                            Object slot0after = slotGetStack.invoke(gcSlots.get(0));
+                            boolean chest0empty = slot0after == null;
+                            LOG.info("gui1710[t=" + (System.currentTimeMillis() - t0) + "ms]: transfer OUT slot0 -> playerIdx=" + playerIdx + " chest0empty=" + chest0empty);
+                            if (chest0empty && playerIdx >= 0) {
+                                transferStack.invoke(gcContainer, player, playerIdx); // player -> chest
+                                Object after = slotGetStack.invoke(gcSlots.get(0));
+                                boolean restored = after != null && ironIngot.equals(after.getClass()
+                                        .getMethod("getItem").invoke(after))
+                                        && ((Number) after.getClass().getField("stackSize").get(after)).intValue() == 5;
+                                transferDetail = "roundtrip_back restored=" + restored
+                                        + (after == null ? " (chest slot0 EMPTY)" : " (" + after.getClass().getField("stackSize").get(after) + " iron)");
+                                transferOk = restored;
+                            } else {
+                                transferDetail = "transfer OUT did not move iron to a player slot (playerIdx=" + playerIdx + ", chest0empty=" + chest0empty + ")";
+                            }
+                        } else {
+                            transferDetail = "no GuiChest container / player to transfer on";
+                        }
+                        LOG.info("gui1710.transfer[t=" + (System.currentTimeMillis() - t0) + "ms]: " + transferDetail);
+                        gui1710Result = (isChest && slotCount == 90 && transferOk) ? "pass" : "fail";
+                        if (isChest) {
+                            takePhantomScreenshots(cl, mc, "GuiChestWindowed");
+                            grabWholeDisplay("GUI-both-windows"); // Xvfb shows BOTH the 1.21.1 host + 1.7.10 chest windows
+                        }
+                        // close the GUI (no crash) and leave the client clean
+                        display.invoke(mc, (Object) null);
+                        LOG.info("gui1710[t=" + (System.currentTimeMillis() - t0) + "ms]: closed (currentScreen="
+                                + (fCurrentScreen.get(mc) == null ? "null" : fCurrentScreen.get(mc).getClass().getName()) + ")");
+                    } catch (Throwable t) {
+                        LOG.error("gui1710: check task threw: " + t, t);
+                        gui1710Result = "fail-check:" + t;
+                    }
+                };
+                schedule.invoke(mc, check);
+
+                long deadline = System.currentTimeMillis() + 25_000L;
+                // The open task sets "opened"; only the check task reaches a terminal "pass"/"fail".
+                while (System.currentTimeMillis() < deadline
+                        && ("pending".equals(gui1710Result) || "opened".equals(gui1710Result))) {
+                    Thread.sleep(200L);
+                }
+                if (!"pass".equals(gui1710Result)) {
+                    LOG.error("gui1710: overall FAIL (result=" + gui1710Result + ") -> System.exit(1) (windowed GUI RED proof)");
+                    System.exit(1);
+                }
+                LOG.info("gui1710: PASS — windowed GuiChest opened on the IronChest TileEntity, rendered, "
+                        + "transferred 5 iron round-trip, closed; result=" + gui1710Result);
+            } catch (Throwable t) {
+                LOG.error("gui1710: driver failed: " + t, t);
+                gui1710Result = "fail-driver:" + t;
+                try { System.exit(1); } catch (Throwable ignore) { }
+            }
+        }, "phantom-gui1710").start();
+    }
+
+    /** Find the first player-inventory slot (>= startIdx) holding exactly 5 iron ingots. */
+    private static int findIronStackSlot(java.util.List<?> slots, Method slotIdx, Method slotGetStack,
+                                         Object ironIngot, int startIdx, int endIdx) throws Exception {
+        for (int i = startIdx; i < endIdx; i++) {
+            Object s = slots.get(i);
+            Object st = slotGetStack.invoke(s);
+            if (st == null) continue;
+            Object item = st.getClass().getMethod("getItem").invoke(st);
+            int size = ((Number) st.getClass().getField("stackSize").get(st)).intValue();
+            if (ironIngot.equals(item) && size == 5) {
+                LOG.info("gui1710: found 5-iron stack in player slot " + slotIdx.invoke(s));
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** ffmpeg x11grab of the whole Xvfb DISPLAY -> reports/<tag>.png (host side; both windows). */
+    private static void grabWholeDisplay(String tag) {
+        try {
+            File repo = new File(System.getProperty("user.dir"));
+            while (repo != null && !new File(repo, "src").isDirectory()) repo = repo.getParentFile();
+            if (repo == null) return;
+            File out = new File(new File(repo, "reports"), tag + ".png");
+            String disp = System.getenv("DISPLAY");
+            if (disp == null || disp.isEmpty()) { LOG.warn("gui1710: no DISPLAY for x11grab"); return; }
+            ProcessBuilder pb = new ProcessBuilder("ffmpeg", "-y", "-f", "x11grab",
+                    "-video_size", "1280x720", "-i", disp, "-frames:v", "1", out.getAbsolutePath());
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            byte[] buf = new byte[4096];
+            long end = System.currentTimeMillis() + 30_000L;
+            while (System.currentTimeMillis() < end) {
+                if (p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)) break;
+            }
+            if (p.isAlive()) p.destroyForcibly();
+            LOG.info("gui1710: x11grab -> " + out + " (exists=" + out.isFile() + ", size=" + (out.isFile() ? out.length() : -1) + ")");
+        } catch (Throwable t) {
+            LOG.warn("gui1710: x11grab failed: " + t);
+        }
     }
 
     /** MTN-COVERAGE-006: build + populate the minimal stubbed EntityClientPlayerMP on the caller

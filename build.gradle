@@ -138,6 +138,13 @@ tasks.named("runClient", JavaExec) {
     def phantomBreakBlockItems = System.getProperty("phantom.breakBlockItems")
     if (phantomBreakBlockItems != null && !phantomBreakBlockItems.isEmpty())
         pjvm.add("-Dphantom.breakBlockItems=" + phantomBreakBlockItems)
+    // MTN-GUI-001: windowed 1.7.10 GuiChest on the real IronChest TileEntity (+ its RED-proof hook).
+    def phantomGui1710 = System.getProperty("phantom.gui1710")
+    if (phantomGui1710 != null && !phantomGui1710.isEmpty())
+        pjvm.add("-Dphantom.gui1710=" + phantomGui1710)
+    def phantomBreakGui1710 = System.getProperty("phantom.breakGui1710")
+    if (phantomBreakGui1710 != null && !phantomBreakGui1710.isEmpty())
+        pjvm.add("-Dphantom.breakGui1710=" + phantomBreakGui1710)
     def phantomNoHardDepSkip = System.getProperty("phantom.noHardDepSkip")
     if (phantomNoHardDepSkip != null && !phantomNoHardDepSkip.isEmpty())
         pjvm.add("-Dphantom.noHardDepSkip=" + phantomNoHardDepSkip)

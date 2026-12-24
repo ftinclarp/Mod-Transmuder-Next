@@ -115,3 +115,48 @@ BREAK proof (non-tautology): replacing `"Sheep"` with `"ZzzNoSuchMob123"` in the
 natural-registry check produced
 `EntityList natural types registered=false` and `spawn.nat: FAIL spawn path wiring broken`;
 reverting to `"Sheep"` restored `spawn.nat: PASS spawn path verified`.
+
+## Windowed container GUI, both sides (new, MTN-GUI-001)
+
+Two windowed GUI checks, driven on Xvfb (never on `:0`); see `MTN-GUI-001-VERIFY.md`.
+
+**1.21.1 host (`GenericContainerScreen`, plain fabric selftest).** The right-click MtnProxyBlock path
+is now followed all the way to a **rendered client screen** — a multi-tick phase
+(`MtnGuiChecks` in PhantomSelftest phase 3) opens the proxy BE (5 iron in slot 0), waits for the
+packet-opened `GenericContainerScreen` (rows=6), and adds these checks:
+
+| # | check | real behaviour checked |
+|---|---|---|
+| a | `gui1211.open_handler` | `MtnProxyBlock.onUse` opens a `GenericContainerScreenHandler` rows=6 on the server player |
+| b | `gui1211.screen_opens` | the client renders `GenericContainerScreen` (rows=6) after the right-click (OpenScreenS2CPacket → HandledScreens) |
+| c | `gui1211.screen_slot_visible` | the rendered screen's slot 0 shows the 5 iron ingots (BE content synced/visible) |
+| d | `gui1211.transfer_out` + `gui1211.transfer_roundtrip` | `ScreenHandler.quickMove` moves BE slot0 → player and back (item transfer both directions) |
+| e | `gui1211.persist_reopen` + `gui1211.reopen_screen` | close + reopen re-renders the screen and slot 0 still holds the 5 iron |
+| f | `gui1211.cleanup` | the probe block is removed afterwards |
+
+GREEN: `RESULT: 52 checks, 0 FAILURES` (exit 0). RED `-Dphantom.breakTeOpen=true` (onUse no-op) →
+`gui1211.screen_opens ... FAIL` (+ `open_handler`/`screen_slot_visible`/`transfer_*`/`reopen` →
+8 FAILURES) → exit 1. Screenshots: `reports/GUI-1211-open.png`, `reports/GUI-1211-reopen.png`
+(854×480, >13k colours — a real rendered container screen, not a blank frame). NOTE: the client's
+GLFW swap would stall ~10 s in under Xvfb vsync; the selftest now calls `glfwSwapInterval(0)` once
+at the first tick, which keeps the host window rendering for the whole windowed run.
+
+**1.7.10 client (`GuiChest`, windowed world-driven run).** With
+`-Dphantom.world -Dphantom.showWindow=true -Dphantom.gui1710=true`, a real `GuiChest` (passed a
+**real IInventory: the driven-world 54-slot IronChest TileEntity** — the explicitly-allowed
+fallback; direct `Block.onBlockActivated` needs a client-side player the directly-driven server
+does not have):
+
+| # | check | real behaviour checked |
+|---|---|---|
+| a | `currentScreen instanceof GuiChest` | the relocated 1.7.10 GuiChest is the active screen in the **windowed** (LWJGL2) client |
+| b | `guiContainerSlots == 90` | `GuiContainer.inventorySlots` = ContainerChest wrapping the real 54-slot TE (+36 player) |
+| c | transfer round-trip (`Container.transferStackInSlot` slot0 → player → back) | 5 iron ingots move out of the TE into the player slots and back |
+| d | close → `currentScreen=GuiMainMenu` | clean close, no crash |
+| e | `ScreenShotHelper` + ffmpeg x11grab | `reports/GUI-1710-chest.png` (1.7.10 framebuffer) + `reports/GUI-both-windows.png` (full Xvfb root, both the 1.21.1 host and 1.7.10 windows) |
+
+GREEN: `gui1710: PASS — windowed GuiChest opened on the IronChest TileEntity, rendered, transferred
+5 iron round-trip, closed` (exit 0 after the idle stop). RED `-Dphantom.breakGui1710=true` (skips
+`displayGuiScreen`) → `gui1710: BREAK-PROOF GATE OFF ... overall FAIL (result=break-skipped)` →
+exit 1. When `gui1710` is armed, the headless GuiChest/family coverage is skipped so its screens do
+not overwrite the windowed chest on the single shared 1.7.10 client.
