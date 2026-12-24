@@ -333,10 +333,10 @@ public final class PhantomSelftest implements ClientModInitializer {
         checkE("visual.lang_container_title", "the proxy container title is not the localized 'Iron Chest' "
                         + "(raw 'MTN TE ...' fallback regression) (-Dphantom.breakLang RED proof)",
                 () -> "Iron Chest".equals(MtnProxyBlock.resolvedTitle("IronChest.IRON|cpw.mods.ironchest.TileEntityIronChest")));
-        checkE("visual.assets_pack_installed", "the MTN generated resource pack is not registered on the client "
-                        + "(-Dphantom.breakAssets RED proof)",
-                () -> mc.getResourcePackManager().hasProfile(MtnVisual.packName())
-                        || mc.getResourcePackManager().getProfile(MtnVisual.packName()) != null);
+        checkE("visual.assets_pack_installed", "the MTN generated resource pack is not registered/enabled on the client "
+                        + "(-Dphantom.breakAssets/-Dphantom.breakPack RED proof)",
+                () -> MtnVisual.packInstalled
+                        && mc.getResourcePackManager().getEnabledIds().contains(MtnVisual.packName()));
         checkE("visual.assets_models_generated", "the generated item/block models are absent "
                         + "(-Dphantom.breakAssets RED proof)",
                 () -> {
@@ -347,19 +347,135 @@ public final class PhantomSelftest implements ClientModInitializer {
                             && new java.io.File(root, "assets/ironchest/models/block/blockironchest.json").isFile()
                             && new java.io.File(root, "assets/mtnexample/textures/item/myitem.png").isFile();
                 });
-        checkE("visual.texture_resolves", "the bridged item texture is not resolvable from the loaded "
-                        + "runtime pack (missing checker / invalid (uppercase) pack path) "
+        checkE("visual.texture_resolves", "not all extracted item/block textures resolve as atlas sprites "
+                        + "from the loaded runtime pack (-Dphantom.breakAssets RED proof)",
+                () -> {
+                    net.minecraft.client.texture.SpriteAtlasTexture atlas = mc.getBakedModelManager().getAtlas(
+                            net.minecraft.client.texture.SpriteAtlasTexture.BLOCK_ATLAS_TEXTURE);
+                    if (atlas == null) return false;
+                    for (String[] t : BRIDGED_TEXTURES) {
+                        net.minecraft.util.Identifier sid = net.minecraft.util.Identifier.of(t[0], t[1]);
+                        if (atlas.getSprite(sid).getContents().getId().equals(net.minecraft.client.texture.MissingSprite.getMissingSpriteId())) {
+                            LOG.error("phantom.selftest: missing bridged texture sprite " + sid
+                                    + " resourcePresent=" + mc.getResourceManager().getResource(
+                                    net.minecraft.util.Identifier.of(t[0], "textures/" + t[1] + ".png")).isPresent());
+                            return false;
+                        }
+                    }
+                    return true;
+                });
+        checkE("visual.models_resolve", "not all bridged item/block MODELS resolve in BakedModelManager "
+                        + "(no missing model) (-Dphantom.breakAssets/-Dphantom.breakPack RED proof)",
+                () -> {
+                    net.minecraft.client.render.model.BakedModelManager bmm = mc.getBakedModelManager();
+                    net.minecraft.client.render.model.BakedModel missing = bmm.getMissingModel();
+                    if (missing == null) return false;
+                    int resolvedCount = 0;
+                    for (String[] m : BRIDGED_MODELS) {
+                        net.minecraft.util.Identifier id = net.minecraft.util.Identifier.of(m[0], m[1]);
+                        // 1) the generated model JSON must be present in the loaded ResourceManager
+                        if (mc.getResourceManager().getResource(net.minecraft.util.Identifier.of(
+                                m[0], "models/item/" + m[1] + ".json")).isEmpty()) {
+                            LOG.error("phantom.selftest: bridged model JSON absent from ResourceManager: " + id);
+                            return false;
+                        }
+                        // 2) it must bake to a real (non-missing) model with geometry
+                        net.minecraft.client.render.model.BakedModel resolved = bmm.getModel(
+                                net.minecraft.client.util.ModelIdentifier.ofInventoryVariant(id));
+                        if (resolved == null || resolved == missing || !hasAnyQuad(resolved)) {
+                            LOG.error("phantom.selftest: missing/empty bridged item model " + id);
+                            return false;
+                        }
+                        // 3) its baked quads must reference a real atlas sprite (not the missing sprite)
+                        if (!hasRealSprite(resolved)) {
+                            LOG.error("phantom.selftest: bridged item model has missing texture " + id);
+                            return false;
+                        }
+                        resolvedCount++;
+                    }
+                    // the 3 bridged blockstates must also bake to real block models with real sprites
+                    net.minecraft.client.render.block.BlockModels bms = bmm.getBlockModels();
+                    for (String[] b : BRIDGED_BLOCKS) {
+                        if (mc.getResourceManager().getResource(net.minecraft.util.Identifier.of(
+                                b[0], "blockstates/" + b[1] + ".json")).isEmpty()) {
+                            LOG.error("phantom.selftest: bridged blockstate absent from ResourceManager: " + b[0] + ":" + b[1]);
+                            return false;
+                        }
+                        net.minecraft.block.Block blk = net.minecraft.registry.Registries.BLOCK.get(
+                                net.minecraft.util.Identifier.of(b[0], b[1]));
+                        net.minecraft.client.render.model.BakedModel bm = bms.getModel(blk.getDefaultState());
+                        if (bm == null || bm == missing || !hasRealSprite(bm)) {
+                            LOG.error("phantom.selftest: missing/empty bridged blockstate model " + b[0] + ":" + b[1]);
+                            return false;
+                        }
+                    }
+                    LOG.info("phantom.selftest: bridged models resolved " + resolvedCount + "/" + BRIDGED_MODELS.length
+                            + " item models + " + BRIDGED_BLOCKS.length + "/" + BRIDGED_BLOCKS.length + " blockstate models");
+                    return true;
+                });
+        checkE("visual.pack_format_1211", "pack.mcmeta is not the 1.21.1 client_resources pack (pack_format 34) "
                         + "(-Dphantom.breakAssets RED proof)",
-                () -> mc.getResourceManager()
-                        .getResource(Identifier.of("ironchest", "textures/item/irongoldupgrade.png")).isPresent());
-        checkE("visual.models_resolve", "the generated item/block MODEL json does not resolve from the "
-                        + "runtime pack (-Dphantom.breakAssets RED proof)",
-                () -> mc.getResourceManager()
-                        .getResource(Identifier.of("ironchest", "models/item/irongoldupgrade.json")).isPresent());
+                () -> {
+                    try {
+                        String meta = new String(java.nio.file.Files.readAllBytes(
+                                MtnVisual.generatedResourcesDir().resolve("pack.mcmeta")), java.nio.charset.StandardCharsets.UTF_8);
+                        return meta.contains("\"pack_format\":34") && meta.contains("client_resources");
+                    } catch (Throwable t) { return false; }
+                });
 
         // MTN-GUI-001: synchronous checks are done; the multi-tick 1.21.1 GUI phase is driven from
         // the tick handler's phase 3 (MtnGuiChecks.start/tick + finish()).
     }
+
+    /** A baked model is "resolved" only if it actually has geometry (missing models have none). */
+    /** True if at least one baked quad of the model uses a real (non-missing) atlas sprite. */
+    private static boolean hasRealSprite(net.minecraft.client.render.model.BakedModel m) {
+        net.minecraft.util.math.random.Random r = net.minecraft.util.math.random.Random.create(0);
+        java.util.List<net.minecraft.client.render.model.BakedQuad> all = new java.util.ArrayList<>();
+        all.addAll(m.getQuads(null, null, r));
+        for (net.minecraft.util.math.Direction d : net.minecraft.util.math.Direction.values()) {
+            all.addAll(m.getQuads(null, d, r));
+        }
+        if (all.isEmpty()) return false;
+        for (net.minecraft.client.render.model.BakedQuad q : all) {
+            net.minecraft.client.texture.Sprite sp = q.getSprite();
+            if (sp == null || sp.getContents() == null) continue;
+            if (!sp.getContents().getId().equals(net.minecraft.client.texture.MissingSprite.getMissingSpriteId())) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasAnyQuad(net.minecraft.client.render.model.BakedModel m) {
+        net.minecraft.util.math.random.Random r = net.minecraft.util.math.random.Random.create(0);
+        if (!m.getQuads(null, null, r).isEmpty()) return true;
+        for (net.minecraft.util.math.Direction d : net.minecraft.util.math.Direction.values()) {
+            if (!m.getQuads(null, d, r).isEmpty()) return true;
+        }
+        return false;
+    }
+
+    /** The 3 bridged blocks whose blockstate must bake to a real block model. */
+    private static final String[][] BRIDGED_BLOCKS = {
+            {"mtnexample", "myblock"}, {"mtnexample", "mychest_block"}, {"ironchest", "blockironchest"},
+    };
+    /** All 13 bridged models (10 items + 3 block items) resolved as inventory-variant models. */
+    private static final String[][] BRIDGED_MODELS = {
+            {"mtnexample", "myitem"}, {"mtnexample", "myblock"}, {"mtnexample", "mychest_block"},
+            {"ironchest", "irongoldupgrade"}, {"ironchest", "woodcopperupgrade"},
+            {"ironchest", "silvergoldupgrade"}, {"ironchest", "woodironupgrade"},
+            {"ironchest", "coppersilverupgrade"}, {"ironchest", "diamondobsidianupgrade"},
+            {"ironchest", "copperironupgrade"}, {"ironchest", "golddiamondupgrade"},
+            {"ironchest", "diamondcrystalupgrade"}, {"ironchest", "blockironchest"},
+    };
+    /** Extracted bridged textures that must resolve as loaded atlas sprites. */
+    private static final String[][] BRIDGED_TEXTURES = {
+            {"mtnexample", "item/myitem"}, {"mtnexample", "block/myblock"}, {"mtnexample", "block/mychest_block"},
+            {"ironchest", "item/irongoldupgrade"}, {"ironchest", "item/woodcopperupgrade"},
+            {"ironchest", "item/silvergoldupgrade"}, {"ironchest", "item/woodironupgrade"},
+            {"ironchest", "item/coppersilverupgrade"}, {"ironchest", "item/diamondobsidianupgrade"},
+            {"ironchest", "item/copperironupgrade"}, {"ironchest", "item/golddiamondupgrade"},
+            {"ironchest", "item/diamondcrystalupgrade"}, {"ironchest", "block/blockironchest"},
+    };
 
     /** Report RESULT + failures, then exit 0 (clean) or 1 (RED). */
     static void finish(MinecraftClient mc) {

@@ -43,6 +43,9 @@ public class PhantomBridgeClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        // MTN-VISUAL-002: register the generated pack as an ALWAYS_ENABLED builtin pack at client
+        // init, i.e. BEFORE the first resource reload/bake (not from CLIENT_STARTED).
+        MtnVisual.installPack();
         // MTN-VISUAL-001: chest-like rendering for proxy-TE blocks (vanilla ChestBlockEntityRenderer /
         // LidOpenable), and the generated runtime resource pack is installed once the client has
         // finished its initial resource reload (so the bridged textures/models are actually reloaded).
@@ -56,7 +59,6 @@ public class PhantomBridgeClient implements ClientModInitializer {
         } catch (Throwable t) {
             LOG.error("phantom.visual: BER registration failed: " + t);
         }
-        ClientLifecycleEvents.CLIENT_STARTED.register(mc -> MtnVisual.installPack());
 
         // MTN-COVERAGE-EXPAND-001: -Dphantom.idle_secs=N -> the 1.21.1 host does nothing for N
         // seconds then scheduleStop()s, giving the phantom 1.7.10 client (non-runtimeOnly boot)

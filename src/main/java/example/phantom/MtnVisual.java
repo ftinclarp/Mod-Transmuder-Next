@@ -1,6 +1,12 @@
 package example.phantom;
 
 import net.fabricmc.fabric.api.resource.ModResourcePack;
+import net.fabricmc.fabric.api.resource.ResourceManagerHelper;
+import net.fabricmc.fabric.api.resource.ResourcePackActivationType;
+import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.loader.api.ModContainer;
+import net.fabricmc.loader.api.metadata.ModMetadata;
+import net.fabricmc.loader.api.metadata.ModOrigin;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.resource.DirectoryResourcePack;
 import net.minecraft.resource.ResourcePackInfo;
@@ -68,9 +74,14 @@ public final class MtnVisual {
         return example.phantom.payload.MtnPayload.extractDir().resolve("generated-resources");
     }
 
-    /** The always-enabled runtime resource pack name. */
+    /** The always-enabled runtime resource pack id (namespaced; unrelated to asset namespaces). */
+    public static net.minecraft.util.Identifier packId() {
+        return net.minecraft.util.Identifier.of("mtnexample", "generated");
+    }
+
+    /** The always-enabled runtime resource pack name (profile id). */
     public static String packName() {
-        return "mtn_generated";
+        return packId().toString();
     }
 
     public static String humanize(String raw) {
@@ -191,10 +202,11 @@ public final class MtnVisual {
                 }
             }
             Files.createDirectories(root);
-            // pack.mcmeta
-            int fmt = net.minecraft.SharedConstants.getGameVersion().getResourceVersion(ResourceType.CLIENT_RESOURCES);
+            // pack.mcmeta: 1.21.1 (pack_format 34) client_resources pack
             Files.write(root.resolve("pack.mcmeta"), (
-                    "{\"pack\":{\"pack_format\":" + fmt + ",\"description\":\"MTN bridged 1.7.10 resources\"}}")
+                    "{\"pack\":{\"pack_format\":34,\"supported_formats\":[34,34],"
+                            + "\"client_resources\":true,"
+                            + "\"description\":\"MTN bridged 1.7.10 client_resources\"}}")
                     .getBytes(StandardCharsets.UTF_8));
             if (breakAssets) {
                 LOG.warn("phantom.visual: breakAssets -> no textures/models copied; pack empty (RED proof B)");
@@ -204,7 +216,12 @@ public final class MtnVisual {
                 generateModels(root, facts);
                 LOG.info("phantom.visual: extracted " + tex + " texture(s) + models into " + root);
             }
-            Files.write(marker, signature.getBytes(StandardCharsets.UTF_8));
+            if (breakAssets) {
+                // RED proof: never leave a valid marker for a deliberately broken (empty) pack.
+                Files.deleteIfExists(marker);
+            } else {
+                Files.write(marker, signature.getBytes(StandardCharsets.UTF_8));
+            }
             generatedThisRun = true;
         } catch (Throwable t) {
             LOG.error("phantom.visual: generation FAILED: " + t, t);
@@ -216,6 +233,7 @@ public final class MtnVisual {
         for (File j : modJars) {
             sb.append(j.getName()).append(':').append(j.length()).append(':').append(j.lastModified()).append(';');
         }
+        sb.append("pack=v2-format34-client_resources;");
         sb.append("facts=").append(facts.size());
         sb.append("|lang=").append(LANG.size());
         for (String k : new java.util.TreeSet<>(RESOLVED_NAMES.keySet())) sb.append(k).append("=").append(RESOLVED_NAMES.get(k)).append(';');
@@ -415,54 +433,58 @@ public final class MtnVisual {
 
     // ---------------------------------------------------------------- runtime pack
 
-    /** Register the generated directory as an always-enabled client resource pack (client env only). */
+    /** Register the generated directory as an always-enabled client resource pack (client env only).
+     *  Uses fabric-resource-loader-v0's builtin pack API with a synthetic ModContainer whose root
+     *  path is the generated-resources directory; must run at client init, before the first reload. */
     public static void installPack() {
-        if (!Files.isDirectory(generatedResourcesDir())) {
-            LOG.info("phantom.visual: no generated-resources -> runtime pack not installed");
+        if (packInstalled) return;
+        if (Boolean.getBoolean("phantom.breakPack")) {
+            LOG.warn("phantom.visual: BREAK-PROOF (-Dphantom.breakPack=true) -> builtin resource pack registration SKIPPED");
             return;
         }
-        MinecraftClient mc = MinecraftClient.getInstance();
-        if (mc == null) return;
-        try {
-            ResourcePackManager mgr = mc.getResourcePackManager();
-            String name = packName();
-            if (mgr.hasProfile(name)) { packInstalled = true; return; }
-            java.lang.reflect.Field f = net.minecraft.resource.ResourcePackManager.class.getDeclaredField("providers");
-            f.setAccessible(true);
-            @SuppressWarnings("unchecked")
-            Set<ResourcePackProvider> providers = (Set<ResourcePackProvider>) f.get(mgr);
-            Path root = generatedResourcesDir();
-            ResourcePackProvider provider = consumer -> {
-                ResourcePackInfo info = new ResourcePackInfo(name, Text.literal("Mod-Transmuder-Next bridged 1.7.10 resources"),
-                        ResourcePackSource.BUILTIN, java.util.Optional.empty());
-                ResourcePackProfile.PackFactory factory = new ResourcePackProfile.PackFactory() {
-                    @Override
-                    public net.minecraft.resource.ResourcePack open(ResourcePackInfo pi) {
-                        ResourcePackInfo inner = new ResourcePackInfo(name, Text.literal("MTN 1.7.10 resources"),
-                                ResourcePackSource.BUILTIN, java.util.Optional.empty());
-                        return new DirectoryResourcePack(inner, root);
-                    }
-                    @Override
-                    public net.minecraft.resource.ResourcePack openWithOverlays(ResourcePackInfo pi, ResourcePackProfile.Metadata metadata) {
-                        return open(pi);
-                    }
-                };
-                ResourcePackProfile profile = ResourcePackProfile.create(info, factory, ResourceType.CLIENT_RESOURCES,
-                        new net.minecraft.resource.ResourcePackPosition(true,
-                                net.minecraft.resource.ResourcePackProfile.InsertionPosition.TOP, true));
-                consumer.accept(profile);
-            };
-            providers.add(provider);
-            mgr.scanPacks();
-            if (!mgr.getEnabledIds().contains(name)) {
-                try { mgr.enable(name); } catch (Throwable ignore) { }
-            }
-            packInstalled = mgr.hasProfile(name);
-            LOG.info("phantom.visual: runtime resource pack '" + name + "' registered (packInstalled="
-                    + packInstalled + ") -> reloading resources");
-            mc.reloadResources();
-        } catch (Throwable t) {
-            LOG.error("phantom.visual: installPack failed: " + t, t);
+        Path root = generatedResourcesDir();
+        if (!Files.isRegularFile(root.resolve("pack.mcmeta"))) {
+            LOG.error("phantom.visual: no generated pack.mcmeta at " + root + " -> runtime pack not registered");
+            return;
         }
+        try {
+            ModContainer real = FabricLoader.getInstance().getModContainer("phantom-fabric").orElse(null);
+            if (real == null) {
+                LOG.error("phantom.visual: host mod container 'phantom-fabric' not found -> runtime pack not registered");
+                return;
+            }
+            ModContainer synthetic = new GeneratedPackContainer(real, root);
+            // subPath="." -> the synthetic container root itself IS the pack root; the public
+            // (id, container, Text, type) overload prepends "resourcepacks/<id>" and the impl
+            // rejects a null subPath.
+            boolean ok = net.fabricmc.fabric.impl.resource.loader.ResourceManagerHelperImpl
+                    .registerBuiltinResourcePack(packId(), ".", synthetic,
+                    Text.literal("mtn_generated"), ResourcePackActivationType.ALWAYS_ENABLED);
+            packInstalled = ok;
+            LOG.info("phantom.visual: builtin resource pack '" + packId() + "' registered=" + ok
+                    + " ALWAYS_ENABLED (fabric-resource-loader-v0) root=" + root);
+        } catch (Throwable t) {
+            LOG.error("phantom.visual: builtin resource pack registration failed: " + t, t);
+        }
+    }
+
+    /** Minimal synthetic ModContainer: delegates metadata/origin to the host mod but points its
+     *  root path(s) at the generated-resources directory (so Loader itself is untouched). */
+    private static final class GeneratedPackContainer implements ModContainer {
+        private final ModContainer delegate;
+        private final Path root;
+
+        GeneratedPackContainer(ModContainer delegate, Path root) {
+            this.delegate = delegate;
+            this.root = root;
+        }
+
+        @Override public ModMetadata getMetadata() { return delegate.getMetadata(); }
+        @Override public List<Path> getRootPaths() { return List.of(root); }
+        @Override public ModOrigin getOrigin() { return delegate.getOrigin(); }
+        @Override public java.util.Optional<ModContainer> getContainingMod() { return delegate.getContainingMod(); }
+        @Override public java.util.Collection<ModContainer> getContainedMods() { return delegate.getContainedMods(); }
+        @Override public Path getRootPath() { return root; }
+        @Override public Path getPath(String relativePath) { return root.resolve(relativePath); }
     }
 }
