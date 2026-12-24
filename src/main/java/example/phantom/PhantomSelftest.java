@@ -271,6 +271,9 @@ public final class PhantomSelftest implements ClientModInitializer {
         // (te.5) real 1.7.10 IronChest TE import -> proxy BE (skips w/o a driven-world snapshot)
         MtnTeChecks.realTeImport(mc, PhantomSelftest::checkE);
 
+        // (te.6) right-click the proxy block -> vanilla container handler opened + closed
+        MtnTeChecks.container(mc, PhantomSelftest::checkE);
+
         // report + exit code
         LOG.info("phantom.selftest: ============ RESULT: " + checks + " checks, " + failures.size() + " FAILURES ============");
         if (!failures.isEmpty()) {

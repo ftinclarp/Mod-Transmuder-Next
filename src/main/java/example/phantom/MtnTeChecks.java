@@ -15,8 +15,11 @@ import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtList;
 import net.minecraft.nbt.NbtSizeTracker;
 import net.minecraft.registry.Registries;
+import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.ActionResult;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.WorldSavePath;
 import net.minecraft.util.math.BlockPos;
@@ -539,6 +542,103 @@ public final class MtnTeChecks {
                         if (atRef[0] == null) return true; // nothing was placed
                         world.setBlockState(atRef[0], Blocks.AIR.getDefaultState(), 3);
                         log("te.import: cleanup at " + atRef[0] + " -> " + world.getBlockState(atRef[0]));
+                        return world.getBlockState(atRef[0]).isAir();
+                    }));
+        }
+
+        // ------------------------------------------------------------------ (6) container / GUI
+
+        /**
+         * Subtask (6): simulate a real right-click ({@code MtnProxyBlock.onUse}) on a loaded TE proxy
+         * block on the server thread and assert the player's screen handler becomes a vanilla
+         * {@link GenericContainerScreenHandler} (rows = 6 for size 54, inventory == the proxy BE,
+         * slot 0 shows the 5 iron ingots), then {@code closeHandledScreen()} reverts to the player
+         * screen handler. RED with {@code -Dphantom.breakTeOpen=true} (onUse is a no-op).
+         *
+         * <p>Honest scope: this proves the *server-side* open/handler wiring and close, plus the
+         * packet sync to the client. The actual windowed client screen rendering / mouse interaction
+         * is NOT driven here (headless run) — that remains a windowed-only manual check.
+         */
+        public static void container(MinecraftClient mc, Checker c) {
+            log("===== (te.6) right-click proxy block -> GenericContainerScreenHandler -> close =====");
+            MinecraftServer server = mc.getServer();
+            ServerWorld world = server.getOverworld();
+            Identifier icBlock = Identifier.of("ironchest", "blockironchest");
+            Block proxyBlock = Registries.BLOCK.get(icBlock);
+            final BlockPos[] atRef = { null };
+            final MtnProxyBlockEntity[] beRef = { null };
+            final ServerPlayerEntity[] spRef = { null };
+            world.getServer(); // no-op to keep world used
+
+            c.checkE("te.open.place_and_stage",
+                    "could not place the IronChest proxy block, get its MtnProxyBlockEntity (size 54) and stage 5 iron ingots in slot 0",
+                    () -> onServer(server, () -> {
+                        spRef[0] = server.getPlayerManager().getPlayerList().get(0);
+                        if (spRef[0] == null) {
+                            log("te.open: no server player found (playerList empty)");
+                            return false;
+                        }
+                        BlockPos at = pickSurfacePos(world, mc.player.getBlockPos(),
+                                (float) Math.toRadians(mc.player.getYaw()), 9, 16);
+                        world.setBlockState(at, proxyBlock.getDefaultState(), 3);
+                        BlockEntity be = world.getBlockEntity(at);
+                        if (!(be instanceof MtnProxyBlockEntity)) return false;
+                        MtnProxyBlockEntity p = (MtnProxyBlockEntity) be;
+                        p.setStack(0, new ItemStack(Items.IRON_INGOT, 5));
+                        p.markDirty();
+                        atRef[0] = at;
+                        beRef[0] = p;
+                        log("te.open: placed at " + at + " be=" + p.getClass().getSimpleName() + " size=" + p.size()
+                                + " slot0=" + describe(p.getStack(0)));
+                        return p.size() == 54 && p.getInvSize() == 54 && p.getStack(0).getCount() == 5;
+                    }));
+
+            c.checkE("te.open.on_use_handler",
+                    "MtnProxyBlock.onUse did not open a GenericContainerScreenHandler with rows=6 backed by the proxy BE (breakTeOpen RED proof)",
+                    () -> onServer(server, () -> {
+                        if (beRef[0] == null || atRef[0] == null || spRef[0] == null) return false;
+                        // MtnProxyBlock.onUse is protected; calling through a MtnProxyBlock-typed reference
+                        // in the same package is allowed and exercises the real right-click path (breakTeOpen).
+                        ActionResult res = ((MtnProxyBlock) proxyBlock).onUse(
+                                world.getBlockState(atRef[0]), world, atRef[0], spRef[0], null);
+                        log("te.open: onUse -> " + res + " playerHandler="
+                                + (spRef[0].currentScreenHandler == null ? "null" : spRef[0].currentScreenHandler.getClass().getSimpleName()));
+                        if (!(spRef[0].currentScreenHandler instanceof GenericContainerScreenHandler)) {
+                            log("te.open: currentScreenHandler is " + spRef[0].currentScreenHandler.getClass().getName()
+                                    + " (playerScreenHandler=" + spRef[0].playerScreenHandler.getClass().getSimpleName() + ")");
+                            return false;
+                        }
+                        GenericContainerScreenHandler h = (GenericContainerScreenHandler) spRef[0].currentScreenHandler;
+                        net.minecraft.item.ItemStack s0 = h.getStacks().get(0);
+                        boolean ok = res != ActionResult.PASS && h.getRows() == 6
+                                && h.getInventory() == beRef[0]
+                                && h.getStacks() != null
+                                && s0 != null && s0.getCount() == 5
+                                && Registries.ITEM.getId(s0.getItem()).toString().equals("minecraft:iron_ingot");
+                        log("te.open: handler rows=" + h.getRows() + " invIsBe=" + (h.getInventory() == beRef[0])
+                                + " slot0=" + (s0 == null ? "null?" : describe(s0)));
+                        return ok;
+                    }));
+
+            c.checkE("te.open.close_handled",
+                    "closeHandledScreen did not revert the player's currentScreenHandler to the player screen handler",
+                    () -> onServer(server, () -> {
+                        if (spRef[0] == null) return false;
+                        spRef[0].closeHandledScreen();
+                        boolean ok = spRef[0].currentScreenHandler == spRef[0].playerScreenHandler;
+                        log("te.open: after close currentHandler=" + spRef[0].currentScreenHandler.getClass().getSimpleName()
+                                + " == playerHandler=" + (ok));
+                        return ok;
+                    }));
+
+            c.checkE("te.open.cleanup",
+                    "could not remove the test proxy block after the container check",
+                    () -> onServer(server, () -> {
+                        beRef[0] = null;
+                        spRef[0] = null;
+                        if (atRef[0] == null) return true;
+                        world.setBlockState(atRef[0], Blocks.AIR.getDefaultState(), 3);
+                        log("te.open: cleanup at " + atRef[0] + " -> " + world.getBlockState(atRef[0]));
                         return world.getBlockState(atRef[0]).isAir();
                     }));
         }

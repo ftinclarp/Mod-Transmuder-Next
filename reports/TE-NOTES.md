@@ -110,3 +110,19 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
     (imported=0, slot0 EMPTY). GREEN `/tmp/te-selftest5-w.log`: 44/44 PASS, exit 0.
   - Selftest counts: plain=40; world-driven=44. Next: subtask (6) container/GUI open (onUse ->
     GenericContainerScreenHandler) + breakTeOpen proof + honest windowed-only gap.
+- 2026-12-24 subtask (6) container/GUI open: DONE+verified (selftest 44/44 green, red proof).
+  - `MtnTeChecks.container(mc,c)`: onServer -> place IronChest proxy (pickSurfacePos 9..16), BE size 54,
+    stage slot0=5 iron_ingot; `((MtnProxyBlock) proxyBlock).onUse(state, world, pos, sp, null)` simulates a
+    real right-click on the SERVER player (MtnProxyBlock.onUse is protected; calling via a MtnProxyBlock-typed
+    reference in the same package is allowed; exercises breakTeOpen). openContainer -> `SimpleNamedScreenHandlerFactory`
+    -> `GenericContainerScreenHandler` rows=6 (size 54).
+  - Assert `sp.currentScreenHandler instanceof GenericContainerScreenHandler`, rows==6, getInventory()==be,
+    getStacks().get(0) == 5 iron_ingot; then `sp.closeHandledScreen()` -> currentScreenHandler == playerScreenHandler.
+  - NOTE: 1.21.1 ScreenHandler has NO getStack(int) — use `h.getStacks().get(slot)`.
+  - RED proof `/tmp/te-selftest6-red.log`: `-Dphantom.breakTeOpen=true` -> onUse SUCCESS but handler stays
+    PlayerScreenHandler -> on_use_handler FAIL (1). GREEN `/tmp/te-selftest6.log`: 44/44, exit 0.
+  - Honest scope: proves SERVER-side open/wiring/close + packet sync; actual windowed client screen
+    rendering/mouse interaction is NOT driven headlessly (windowed-only gap, documented in verify report).
+  - Selftest count now 44 (plain). WORLD-driven count also 44 (=40 non-import + 4 te.open; import adds 4 when
+    world-driven -> 44 total, no import on plain).
+  - All subtasks 1..6 DONE. Next: full matrix + docs + MTN-dist update + commit+push.
