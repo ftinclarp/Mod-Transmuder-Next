@@ -90,3 +90,23 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
     -> stack_to_1211 + stack_to_1710 FAIL (custom only MtnSource); byte_roundtrip deliberately unaffected.
   - GREEN `/tmp/te-selftest4.log`: 40/40 PASS, exit 0. Selftest count now 40 (was 35).
   - Next: subtask (5) real IronChest TE import (snapshot 1.7.10 TE NBT -> host proxy BE) + break hook.
+- 2026-12-24 subtask (5) real IronChest TE import: DONE+verified (world-driven selftest 44/44 green, red proof).
+  - Snapshot: `exerciseRealModIronChest` (driven 1.7.10 world) -> after placing BlockIronChest @3,65,9 with
+    5 iron ingots in slot 0, `captureRealIronChestSnapshot` does te.writeToNBT (1.7.10 writeToNBT is VOID:
+    pre-create the NBTTagCompound! first attempt NPE'd), normalises each Items element's numeric short id ->
+    registry name (getItemById(short) -> itemRegistry.getNameForObject), converts via MtnNbtBridge.to1211 and
+    stores in `PhantomBridge.phantomTeSnapshots` (ConcurrentHashMap<blockId, NbtCompound>) +
+    `phantomTeSnapshot(String)` / `waitForPhantomTeSnapshot(String,long)` / epoch. Log
+    `phantom.te.snapshot: block=ironchest:blockironchest items=1 normalizedIds=1 host={...}`.
+  - `MtnTeImport.java`: `importInto(be, snapshot)` iterates Items: Slot(byte) & 0xFF, id(string), Count(byte),
+    Damage(short), tag(compound) -> custom_data + MtnDmg + MtnSource, be.setStack. `buildStack(NbtCompound)`.
+    `-Dphantom.breakTeImport=true` -> no-op (RED).
+  - `MtnTeChecks.realTeImport(mc,c)`: skips instantly when `-Dphantom.world` unset (plain matrix stays 40 green);
+    else wait-for-snapshot (bounded 30s; observed 0ms in world-driven) -> place proxy (onServer) ->
+    import -> assert slot0 = 5 iron_ingot -> reverse stackTo1710 sanity (size 5, minecraft:iron_ingot) -> cleanup.
+  - Snapshot content observed: {Items:[{Count:5b,Damage:0s,Slot:0b,id:"minecraft:iron_ingot"}],
+    facing:0b,id:"IronChest.IRON",x:3,y:65,z:9}.
+  - RED proof `/tmp/te-selftest5-red.log` (world-driven + breakTeImport): into_be + reverse_sanity FAIL
+    (imported=0, slot0 EMPTY). GREEN `/tmp/te-selftest5-w.log`: 44/44 PASS, exit 0.
+  - Selftest counts: plain=40; world-driven=44. Next: subtask (6) container/GUI open (onUse ->
+    GenericContainerScreenHandler) + breakTeOpen proof + honest windowed-only gap.

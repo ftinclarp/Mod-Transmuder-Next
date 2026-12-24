@@ -81,26 +81,8 @@ public final class MtnTeChecks {
         Block proxyBlock = Registries.BLOCK.get(icBlock);
 
         // pick an air position at the surface near the player (same ray as placement checks)
-        float yawRad = (float) Math.toRadians(mc.player.getYaw());
-        int dsx = Math.round(-(float) Math.sin(yawRad));
-        int dsz = Math.round((float) Math.cos(yawRad));
-        if (dsx == 0 && dsz == 0) dsz = 1;
-        BlockPos base = mc.player.getBlockPos();
-        BlockPos pos = null;
-        for (int dist = 9; dist <= 13 && pos == null; dist++) {
-            int x = base.getX() + dsx * dist;
-            int z = base.getZ() + dsz * dist;
-            int topY = world.getTopY(Heightmap.Type.MOTION_BLOCKING, x, z);
-            BlockPos cand = new BlockPos(x, topY, z);
-            if (world.getBlockState(cand).isAir() && world.getBlockState(cand.up()).isAir()
-                    && world.isChunkLoaded(x >> 4, z >> 4)) {
-                pos = cand;
-            }
-        }
-        if (pos == null) {
-            final BlockPos fallback = new BlockPos(base.getX() + dsx * 9, base.getY() + 6, base.getZ() + dsz * 9);
-            pos = fallback;
-        }
+        BlockPos pos = pickSurfacePos(world, mc.player.getBlockPos(),
+                (float) Math.toRadians(mc.player.getYaw()), 9, 13);
         final BlockPos at = pos;
         log("te.persist: chosen pos=" + at + " state=" + world.getBlockState(at));
 
@@ -464,7 +446,121 @@ public final class MtnTeChecks {
         return tag;
     }
 
-    /** Run a boolean body on the server thread and block the caller until it completes. */
+        // ------------------------------------------------------------------ (5) real IronChest TE import
+
+        /**
+         * Subtask (5): driven-world (real-data) path. Waits for {@link PhantomBridge}'s capture of the
+         * real 1.7.10 IronChest TileEntity NBT ("ironchest:blockironchest"), places the 1.21.1 proxy
+         * block, imports the snapshot's Items into the proxy BE and asserts slot 0 = 5 iron ingots plus
+         * a reverse stackTo1710 sanity. Skips cleanly when no snapshot exists (non-world-driven matrix).
+         * RED with {@code -Dphantom.breakTeImport=true} (importInto is a no-op).
+         */
+        public static void realTeImport(MinecraftClient mc, Checker c) {
+            log("===== (te.5) real 1.7.10 IronChest TE import -> proxy BE =====");
+            MinecraftServer server = mc.getServer();
+            ServerWorld world = server.getOverworld();
+            final NbtCompound[] snapRef = { null };
+            if (System.getProperty("phantom.world") == null) {
+                log("te.import: not a world-driven run (-Dphantom.world unset) — skipping (stays green)");
+                return;
+            }
+            long t0 = System.currentTimeMillis();
+            snapRef[0] = PhantomBridge.waitForPhantomTeSnapshot("ironchest:blockironchest", 30_000L);
+            log("te.import: waited " + (System.currentTimeMillis() - t0)
+                    + "ms for snapshot -> " + (snapRef[0] == null ? "NONE (skip; non-world-driven matrix stays green)" : snapRef[0].toString()));
+            if (snapRef[0] == null) return; // no driven world -> nothing to import; skip without FAIL
+
+            final BlockPos[] atRef = { null };
+            final MtnProxyBlockEntity[] beRef = { null };
+            Identifier icBlock = Identifier.of("ironchest", "blockironchest");
+            Block proxyBlock = Registries.BLOCK.get(icBlock);
+
+            c.checkE("te.import.place_proxy",
+                    "could not place the IronChest proxy block and get its MtnProxyBlockEntity (size 54) on the server thread",
+                    () -> onServer(server, () -> {
+                        BlockPos at = pickSurfacePos(world, mc.player.getBlockPos(),
+                                (float) Math.toRadians(mc.player.getYaw()), 25, 65);
+                        world.setBlockState(at, proxyBlock.getDefaultState(), 3);
+                        BlockEntity be = world.getBlockEntity(at);
+                        log("te.import: placed " + Registries.BLOCK.getId(world.getBlockState(at).getBlock())
+                                + " at " + at + " be=" + (be == null ? "null" : be.getClass().getSimpleName()));
+                        if (!(be instanceof MtnProxyBlockEntity)) return false;
+                        MtnProxyBlockEntity p = (MtnProxyBlockEntity) be;
+                        atRef[0] = at;
+                        beRef[0] = p;
+                        return p.getInvSize() == 54 && p.getTeSource() != null
+                                && p.getTeSource().contains("IronChest");
+                    }));
+
+            c.checkE("te.import.into_be",
+                    "importInto did not put the snapshot's 5 iron ingots into the proxy BE slot 0 (breakTeImport RED proof); snapshot Items="
+                            + (snapRef[0] == null ? "null" : snapRef[0].getList("Items", NbtElement.COMPOUND_TYPE).size()),
+                    () -> onServer(server, () -> {
+                        if (beRef[0] == null) return false;
+                        NbtList items = snapRef[0].getList("Items", NbtElement.COMPOUND_TYPE);
+                        log("te.import: snapshot Items.size=" + items.size());
+                        int imported = MtnTeImport.importInto(beRef[0], snapRef[0]);
+                        ItemStack s0 = beRef[0].getStack(0);
+                        log("te.import: imported=" + imported + " slot0=" + describe(s0) + " full?=" + beRef[0].isEmpty());
+                        return imported >= 1 && s0.getCount() == 5
+                                && Registries.ITEM.getId(s0.getItem()).toString().equals("minecraft:iron_ingot");
+                    }));
+
+            c.checkE("te.import.reverse_sanity",
+                    "stackTo1710 of the imported slot 0 is not a 5x iron_ingot 1.7.10 stack (import lost item/count)",
+                    () -> onServer(server, () -> {
+                        if (beRef[0] == null) return false;
+                        ItemStack s0 = beRef[0].getStack(0);
+                        Object back = MtnNbtBridge.stackTo1710(s0);
+                        if (back == null) {
+                            log("te.import: stackTo1710 null lastError="
+                                    + (MtnNbtBridge.lastError() == null ? "none" : MtnNbtBridge.lastError().getMessage()));
+                            return false;
+                        }
+                        try {
+                            ClassLoader cl = PhantomBridge.phantomCL;
+                            int size = back.getClass().getField("stackSize").getInt(back);
+                            Object reg = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item")
+                                    .getField("itemRegistry").get(null);
+                            Object name = reg.getClass().getMethod("getNameForObject", Object.class)
+                                    .invoke(reg, back.getClass().getMethod("getItem").invoke(back));
+                            log("te.import: reverse size=" + size + " name=" + name);
+                            return size == 5 && "minecraft:iron_ingot".equals(String.valueOf(name));
+                        } catch (Throwable t) {
+                            LOG.error("phantom.selftest: te.import reverse_sanity readback threw", t);
+                            return false;
+                        }
+                    }));
+
+            c.checkE("te.import.cleanup",
+                    "could not remove the test proxy block after the real-TE import check",
+                    () -> onServer(server, () -> {
+                        beRef[0] = null;
+                        if (atRef[0] == null) return true; // nothing was placed
+                        world.setBlockState(atRef[0], Blocks.AIR.getDefaultState(), 3);
+                        log("te.import: cleanup at " + atRef[0] + " -> " + world.getBlockState(atRef[0]));
+                        return world.getBlockState(atRef[0]).isAir();
+                    }));
+        }
+
+        /** Choose a loaded surface air cell within {@code maxDist}+dist in the player's facing, else a fixed fallback. */
+        static BlockPos pickSurfacePos(ServerWorld world, BlockPos base, float yawRad, int startDist, int maxDist) {
+            int dsx = Math.round(-(float) Math.sin(yawRad));
+            int dsz = Math.round((float) Math.cos(yawRad));
+            if (dsx == 0 && dsz == 0) dsz = 1;
+            for (int dist = startDist; dist <= maxDist; dist++) {
+                int x = base.getX() + dsx * dist;
+                int z = base.getZ() + dsz * dist;
+                BlockPos cand = new BlockPos(x, world.getTopY(Heightmap.Type.MOTION_BLOCKING, x, z), z);
+                if (world.getBlockState(cand).isAir() && world.getBlockState(cand.up()).isAir()
+                        && world.isChunkLoaded(x >> 4, z >> 4)) {
+                    return cand;
+                }
+            }
+            return new BlockPos(base.getX() + dsx * Math.max(startDist, 9), base.getY() + 6, base.getZ() + dsz * Math.max(startDist, 9));
+        }
+
+        /** Run a boolean body on the server thread and block the caller until it completes. */
     static boolean onServer(MinecraftServer server, java.util.function.Supplier<Boolean> body) {
         CountDownLatch latch = new CountDownLatch(1);
         AtomicBoolean result = new AtomicBoolean(false);

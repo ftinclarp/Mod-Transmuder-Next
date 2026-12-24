@@ -268,6 +268,9 @@ public final class PhantomSelftest implements ClientModInitializer {
         // (te.4) NBT / ItemStack round-trip 1.7.10 <-> 1.21.1
         MtnTeChecks.nbtRoundTrip(mc, PhantomSelftest::checkE);
 
+        // (te.5) real 1.7.10 IronChest TE import -> proxy BE (skips w/o a driven-world snapshot)
+        MtnTeChecks.realTeImport(mc, PhantomSelftest::checkE);
+
         // report + exit code
         LOG.info("phantom.selftest: ============ RESULT: " + checks + " checks, " + failures.size() + " FAILURES ============");
         if (!failures.isEmpty()) {

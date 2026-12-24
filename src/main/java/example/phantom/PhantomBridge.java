@@ -11,6 +11,7 @@ import net.minecraft.block.entity.BlockEntityType;
 import net.minecraft.item.BlockItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NbtCompound;
 import net.minecraft.registry.Registries;
 import net.minecraft.registry.Registry;
 import net.minecraft.util.Identifier;
@@ -35,6 +36,7 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -412,9 +414,56 @@ public class PhantomBridge implements ModInitializer {
             LOG.info("realmod.ironchest: BlockIronChest placed @" + x + "," + y + "," + z
                     + " TileEntity=" + teCls + " slot0 before=" + before + " after=" + after
                     + " (place block + TileEntity read/write OK)");
+            // MTN-TE-BRIDGE-001 (D): snapshot the real 1.7.10 TileEntity NBT (writeToNBT), normalise
+            // the Items' numeric short ids to registry names, convert to a host NbtCompound and store
+            // it for the host-side import checks.
+            captureRealIronChestSnapshot(cl, te);
         } catch (Throwable t) {
             Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
             LOG.warn("realmod.ironchest: skipped/failed: " + c);
+        }
+    }
+
+    /** Capture {@code TileEntity.writeToNBT} of the real IronChest, normalise each {@code Items}
+     *  element's numeric short {@code id} to its registry name (so the 1.21.1 side can map it to a
+     *  vanilla/proxy item), convert via {@link MtnNbtBridge#to1211} and store as the snapshot. */
+    private static void captureRealIronChestSnapshot(ClassLoader cl, Object te) {
+        try {
+            Class<?> nbtCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.nbt.NBTTagCompound");
+            Class<?> itemCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item");
+            // 1.7.10 TileEntity.writeToNBT is void — pre-create the compound and read it afterwards.
+            Object nbt = nbtCl.getConstructor().newInstance();
+            te.getClass().getMethod("writeToNBT", nbtCl).invoke(te, nbt);
+            Object reg = itemCl.getField("itemRegistry").get(null);
+            Object items = nbt.getClass().getMethod("getTagList", String.class, int.class)
+                    .invoke(nbt, "Items", 10);
+            int n = ((Number) items.getClass().getMethod("tagCount").invoke(items)).intValue();
+            int normalized = 0;
+            for (int i = 0; i < n; i++) {
+                Object c = items.getClass().getMethod("getCompoundTagAt", int.class).invoke(items, i);
+                short id = ((Number) c.getClass().getMethod("getShort", String.class).invoke(c, "id")).shortValue();
+                Object item = itemCl.getMethod("getItemById", int.class).invoke(null, (int) id);
+                if (item == null) continue;
+                Object name = reg.getClass().getMethod("getNameForObject", Object.class).invoke(reg, item);
+                if (name == null) continue;
+                c.getClass().getMethod("removeTag", String.class).invoke(c, "id");
+                c.getClass().getMethod("setString", String.class, String.class)
+                        .invoke(c, "id", String.valueOf(name));
+                normalized++;
+            }
+            NbtCompound host = MtnNbtBridge.to1211(nbt);
+            if (host != null) {
+                phantomTeSnapshots.put("ironchest:blockironchest", host);
+                phantomTeSnapshotEpoch++;
+                LOG.info("phantom.te.snapshot: block=ironchest:blockironchest items=" + n
+                        + " normalizedIds=" + normalized + " host=" + host);
+            } else {
+                LOG.warn("phantom.te.snapshot: to1211 failed: "
+                        + (MtnNbtBridge.lastError() == null ? "unknown" : MtnNbtBridge.lastError().toString()));
+            }
+        } catch (Throwable t) {
+            Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+            LOG.warn("phantom.te.snapshot: capture failed: " + c);
         }
     }
 
@@ -2328,12 +2377,44 @@ public class PhantomBridge implements ModInitializer {
     private static volatile BlockEntityType<MtnProxyBlockEntity> teProxyBeType = null;
     private static volatile boolean phantomTeProxyBeTypeRegistered = false;
 
+    /** MTN-TE-BRIDGE-001 (D): snapshots of real 1.7.10 TileEntity NBT captured from the driven
+     *  1.7.10 world (keyed by bridged 1.21.1 block id, e.g. "ironchest:blockironchest"). Filled on
+     *  the phantom-world-driver thread; read (with a bounded wait) by the selftest import checks. */
+    private static final ConcurrentHashMap<String, NbtCompound> phantomTeSnapshots =
+            new ConcurrentHashMap<>();
+    private static volatile long phantomTeSnapshotEpoch = 0L;
+
     public static BlockEntityType<MtnProxyBlockEntity> teProxyBlockEntityType() {
         return teProxyBeType;
     }
 
     public static boolean phantomTeProxyBeTypeRegistered() {
         return phantomTeProxyBeTypeRegistered;
+    }
+
+    /** MTN-TE-BRIDGE-001 (D): the captured 1.7.10 TileEntity snapshot for a bridged block id, or null. */
+    public static NbtCompound phantomTeSnapshot(String blockId) {
+        return phantomTeSnapshots.get(blockId);
+    }
+
+    /** Wait (bounded, polling) for a snapshot to be captured by the driven 1.7.10 world. */
+    public static NbtCompound waitForPhantomTeSnapshot(String blockId, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        NbtCompound snap;
+        while ((snap = phantomTeSnapshots.get(blockId)) == null && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(100L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        return snap;
+    }
+
+    /** Epoch bump used by tests to know a NEW snapshot arrived after import checks started. */
+    public static long phantomTeSnapshotEpoch() {
+        return phantomTeSnapshotEpoch;
     }
 
     private static boolean registriesAreFrozen() {
