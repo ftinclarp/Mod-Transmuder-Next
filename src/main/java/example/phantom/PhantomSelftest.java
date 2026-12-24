@@ -309,6 +309,54 @@ public final class PhantomSelftest implements ClientModInitializer {
         // (te.6) right-click the proxy block -> vanilla container handler opened + closed
         MtnTeChecks.container(mc, PhantomSelftest::checkE);
 
+        // (v.) MTN-VISUAL-001: bridged localization + generated runtime-pack assets are RESOLVED, not
+        // raw class/ids, and the pack is registered. RED: -Dphantom.breakLang / -Dphantom.breakAssets.
+        LOG.info("phantom.selftest: ===== assert (v) localized names + generated assets =====");
+        checkE("visual.lang_item_name", "the bridged mtnexample:myitem name is not localized ('My Item') "
+                        + "(-Dphantom.breakLang RED proof)",
+                () -> "My Item".equals(Registries.ITEM.get(Identifier.of("mtnexample", "myitem"))
+                        .getName(new net.minecraft.item.ItemStack(
+                                Registries.ITEM.get(Identifier.of("mtnexample", "myitem")))).getString()));
+        checkE("visual.lang_block_item_name", "the bridged mtnexample:myblock BlockItem name is not localized "
+                        + "'My Block'-style (-Dphantom.breakLang RED proof)",
+                () -> {
+                    String n = Registries.ITEM.get(Identifier.of("mtnexample", "myblock"))
+                            .getName(new net.minecraft.item.ItemStack(
+                                    Registries.ITEM.get(Identifier.of("mtnexample", "myblock")))).getString();
+                    return n != null && !n.contains("mtnexample") && !n.contains("tile.") && n.contains(" ");
+                });
+        checkE("visual.lang_upgrade_name", "the bridged IronChest upgrade name is not localized "
+                        + "'Iron to Gold Chest Upgrade' (-Dphantom.breakLang RED proof)",
+                () -> "Iron to Gold Chest Upgrade".equals(Registries.ITEM.get(Identifier.of("ironchest", "irongoldupgrade"))
+                        .getName(new net.minecraft.item.ItemStack(
+                                Registries.ITEM.get(Identifier.of("ironchest", "irongoldupgrade")))).getString()));
+        checkE("visual.lang_container_title", "the proxy container title is not the localized 'Iron Chest' "
+                        + "(raw 'MTN TE ...' fallback regression) (-Dphantom.breakLang RED proof)",
+                () -> "Iron Chest".equals(MtnProxyBlock.resolvedTitle("IronChest.IRON|cpw.mods.ironchest.TileEntityIronChest")));
+        checkE("visual.assets_pack_installed", "the MTN generated resource pack is not registered on the client "
+                        + "(-Dphantom.breakAssets RED proof)",
+                () -> mc.getResourcePackManager().hasProfile(MtnVisual.packName())
+                        || mc.getResourcePackManager().getProfile(MtnVisual.packName()) != null);
+        checkE("visual.assets_models_generated", "the generated item/block models are absent "
+                        + "(-Dphantom.breakAssets RED proof)",
+                () -> {
+                    java.io.File root = MtnVisual.generatedResourcesDir().toFile();
+                    return new java.io.File(root, "assets/mtnexample/models/item/myitem.json").isFile()
+                            && new java.io.File(root, "assets/mtnexample/models/item/myblock.json").isFile()
+                            && new java.io.File(root, "assets/ironchest/models/item/irongoldupgrade.json").isFile()
+                            && new java.io.File(root, "assets/ironchest/models/block/blockironchest.json").isFile()
+                            && new java.io.File(root, "assets/mtnexample/textures/item/myitem.png").isFile();
+                });
+        checkE("visual.texture_resolves", "the bridged item texture is not resolvable from the loaded "
+                        + "runtime pack (missing checker / invalid (uppercase) pack path) "
+                        + "(-Dphantom.breakAssets RED proof)",
+                () -> mc.getResourceManager()
+                        .getResource(Identifier.of("ironchest", "textures/item/irongoldupgrade.png")).isPresent());
+        checkE("visual.models_resolve", "the generated item/block MODEL json does not resolve from the "
+                        + "runtime pack (-Dphantom.breakAssets RED proof)",
+                () -> mc.getResourceManager()
+                        .getResource(Identifier.of("ironchest", "models/item/irongoldupgrade.json")).isPresent());
+
         // MTN-GUI-001: synchronous checks are done; the multi-tick 1.21.1 GUI phase is driven from
         // the tick handler's phase 3 (MtnGuiChecks.start/tick + finish()).
     }

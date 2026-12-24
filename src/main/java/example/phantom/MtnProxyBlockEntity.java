@@ -4,6 +4,7 @@ import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.block.entity.BlockEntityType;
+import net.minecraft.block.entity.LidOpenable;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.inventory.Inventories;
 import net.minecraft.inventory.Inventory;
@@ -23,7 +24,7 @@ import net.minecraft.world.World;
  * <p>Test hooks: {@code -Dphantom.breakTePersist=true} skips writing/reading {@code Items}
  * (RED proof for the persistence test).
  */
-public class MtnProxyBlockEntity extends BlockEntity implements Inventory {
+public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOpenable {
     public static final int MIN_SIZE = 9;
     public static final int MAX_SIZE = 54;
     public static final int DEFAULT_SIZE = 27;
@@ -67,6 +68,13 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory {
 
     public String getTeSource() {
         return teSource;
+    }
+
+    /** MTN-VISUAL-001: LidOpenable — the vanilla ChestBlockEntityRenderer (registered for the proxy
+     *  BlockEntityType on the client) renders each proxy-TE block as a real chest (not a plain cube). */
+    @Override
+    public float getAnimationProgress(float tickDelta) {
+        return 0.0f; // closed chest
     }
 
     @Override

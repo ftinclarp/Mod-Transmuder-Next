@@ -1858,6 +1858,9 @@ public class PhantomBridge implements ModInitializer {
             // which is why /give for mtn_example:* did not resolve outside runtimeOnly.
             boolean captured = waitForPhantomCapture(t);
             if (captured && !phantomRegistryFacts.isEmpty()) {
+                // MTN-VISUAL-001: generate the runtime resource pack (lang already parsed; resolved
+                // names/icons/container titles captured on the phantom side) before proxies register.
+                MtnVisual.extractAndGenerate(autoDetectedMods, phantomRegistryFacts);
                 registerFabricProxies(cl);
             } else {
                 LOG.error("phantom.proxy: phantom registry capture not ready within "
@@ -2062,6 +2065,11 @@ public class PhantomBridge implements ModInitializer {
             LOG.info("phantom.payload: auto-detected " + autoDetectedMods.size()
                     + " 1.7.10 runtime mod(s) from " + modsDir);
         }
+        // MTN-VISUAL-001: parse the runtime mods' en_US.lang before any registry capture so display
+        // names can be resolved from real localization (RED hook: -Dphantom.breakLang=true skips it).
+        MtnVisual.breakLang = "true".equalsIgnoreCase(System.getProperty("phantom.breakLang", "false"));
+        MtnVisual.breakAssets = "true".equalsIgnoreCase(System.getProperty("phantom.breakAssets", "false"));
+        MtnVisual.parseAllLangs(autoDetectedMods);
     }
 
     private static void setDefaultProp(String key, String value) {
@@ -2242,6 +2250,8 @@ public class PhantomBridge implements ModInitializer {
                     Number idN = (Number) reg.getClass().getMethod("getIDForObject", Object.class).invoke(reg, obj);
                     int id = idN == null ? -1 : idN.intValue();
                     String unloc = safeUnlocalizedName(obj, sShort);
+                    String icon = resolveIcon(cl, isBlock, obj, sModid, sShort);
+                    String pidKey = sModid + ":" + sShort;
                     if (isBlock) {
                         float hardness = fieldFloat(clientSafeHardness(cl, obj), "blockHardness", obj);
                         float resistance = clientSafeExplosionResistance(cl, obj);
@@ -2249,25 +2259,44 @@ public class PhantomBridge implements ModInitializer {
                         try { light = ((Number) obj.getClass().getMethod("getLightValue").invoke(obj)).intValue(); } catch (Throwable t2) { }
                         String material = phantomMaterialName(cl, obj);
                         // MTN-TE-BRIDGE-001 (A): tile-entity facts per captured block.
-                        // Facts layout extended: 10=hasTE(Boolean), 11=teClass(String),
-                        // 12=teId(String), 13=invSize(Integer, 0=unknown).
                         TeFacts te = probeTileEntity(cl, obj);
+                        // MTN-VISUAL-001: block display name with a tier/metadata hint from the TE id
+                        // (e.g. IronChest.IRON -> tile.ironchest:IRON.name) for the generic lang lookup.
+                        String resolvedName = resolveBlockName(cl, obj, unloc, sModid, sShort,
+                                te.hasTE ? te.teId : "");
+                        MtnVisual.RESOLVED_NAMES.put(pidKey, resolvedName);
+                        MtnVisual.ICONS.put(pidKey, icon);
+                        // MTN-VISUAL-001: guarantee a localized container title for every TE-proxy block:
+                        // prefer the TE-specific inventory name translation, else the resolved block name.
+                        if (te.hasTE && te.teId != null && !te.teId.isEmpty()) {
+                            String t = MtnVisual.CONTAINER_TITLES.get(te.teId);
+                            if (t == null || t.isEmpty() || t.equals(te.teId)
+                                    || t.equals(MtnVisual.humanize(te.teId))) {
+                                MtnVisual.CONTAINER_TITLES.put(te.teId, resolvedName);
+                                LOG.info("phantom.visual: container title " + te.teId + " <- block name '" + resolvedName + "'");
+                            }
+                        }
                         Object[] facts = new Object[]{ true, sModid, sShort, id, full, unloc, hardness, resistance, light,
-                                material, te.hasTE, te.teClass, te.teId, te.invSize };
+                                material, te.hasTE, te.teClass, te.teId, te.invSize, resolvedName, icon };
                         synchronized (phantomRegistryFacts) { phantomRegistryFacts.add(facts); }
                         synchronized (seenBlockRegistryNames) { seenBlockRegistryNames.add(dedupeKey); }
                         LOG.info("phantom.registry: block " + sModid + ":" + sShort + " id=" + id
-                                + " full=" + full + " unlocalized=" + unloc + " hardness=" + hardness
+                                + " full=" + full + " unlocalized=" + unloc + " name=" + resolvedName
+                                + " icon=" + icon + " hardness=" + hardness
                                 + " resistance=" + resistance + " light=" + light + " material=" + material);
                         LOG.info("phantom.te: block " + sModid + ":" + sShort + " hasTE=" + te.hasTE
                                 + " class=" + te.teClass + " id=" + te.teId + " invSize=" + te.invSize);
                     } else {
                         int maxStack = 0;
                         try { maxStack = ((Number) obj.getClass().getMethod("getItemStackLimit").invoke(obj)).intValue(); } catch (Throwable t2) { }
-                        Object[] facts = new Object[]{ false, sModid, sShort, id, full, unloc, maxStack };
+                        String resolvedName = resolveItemName(cl, obj, unloc, sModid, sShort);
+                        MtnVisual.RESOLVED_NAMES.put(pidKey, resolvedName);
+                        MtnVisual.ICONS.put(pidKey, icon);
+                        Object[] facts = new Object[]{ false, sModid, sShort, id, full, unloc, maxStack, resolvedName, icon };
                         synchronized (phantomRegistryFacts) { phantomRegistryFacts.add(facts); }
                         LOG.info("phantom.registry: item " + sModid + ":" + sShort + " id=" + id
-                                + " full=" + full + " unlocalized=" + unloc + " maxStack=" + maxStack);
+                                + " full=" + full + " unlocalized=" + unloc + " name=" + resolvedName
+                                + " icon=" + icon + " maxStack=" + maxStack);
                     }
                 } catch (Throwable t) {
                     LOG.warn("phantom.registry: " + (isBlock ? "block" : "item") + " entry "
@@ -2368,6 +2397,15 @@ public class PhantomBridge implements ModInitializer {
                 } catch (Throwable ignore) { }
             }
         } catch (Throwable ignore) { }
+        // MTN-VISUAL-001 (A): resolve the TE inventory-title key (getInventoryName/func_145818_k_)
+        // through the bridged lang + StatCollector, keyed by the TE registry id.
+        try {
+            if (out.teId != null && !out.teId.isEmpty()) {
+                String title = resolveTeTitle(cl, instance, out.teId);
+                MtnVisual.CONTAINER_TITLES.put(out.teId, title);
+                LOG.info("phantom.visual: container title for teId=" + out.teId + " -> '" + title + "'");
+            }
+        } catch (Throwable ignore) { }
         return out;
     }
 
@@ -2394,6 +2432,135 @@ public class PhantomBridge implements ModInitializer {
         } catch (Throwable t) {
             return fallback;
         }
+    }
+
+    /** 1.7.10 StatCollector.translateToLocal — the client-side localizer (best-effort; returns the
+     *  key unchanged when a translation is absent). */
+    private static String statTrans(ClassLoader cl, String key) {
+        try {
+            Class<?> sc = cl.loadClass("mtn.minecraft_layer.net.minecraft.util.StatCollector");
+            Object r = sc.getMethod("translateToLocal", String.class).invoke(null, key);
+            String s = String.valueOf(r);
+            if (s != null && !s.isEmpty() && !s.equals(key)) return s;
+        } catch (Throwable ignore) { }
+        return null;
+    }
+
+    /** Resolve a 1.7.10 block's display name: getLocalizedName()/StatCollector first, then the parsed
+     *  lang file (candidate keys include a tier/metadata hint from the TE id, e.g. IronChest.IRON ->
+     *  tile.ironchest:IRON.name), then humanized. Never raw. */
+    private static String resolveBlockName(ClassLoader cl, Object block, String unloc, String modid,
+                                           String shortName, String teId) {
+        if (MtnVisual.breakLang) return MtnVisual.resolve(unloc + ".name");
+        try {
+            Object r = block.getClass().getMethod("getLocalizedName").invoke(block);
+            String s = String.valueOf(r);
+            if (s != null && !s.isEmpty()) {
+                boolean looksKey = s.startsWith("tile.") || s.startsWith("item.") || s.equals(unloc + ".name");
+                if (!looksKey) return s; // already localized
+                String fromKey = MtnVisual.LANG.get(s);
+                if (fromKey != null) return fromKey;
+                String st = statTrans(cl, s);
+                if (st != null) return st;
+            }
+        } catch (Throwable ignore) { }
+        // candidate keys in priority order (tier hint added for metadata-keyed mods like IronChest)
+        List<String> keys = new ArrayList<>();
+        keys.add(unloc + ".name");
+        if (teId != null && !teId.isEmpty()) {
+            int dot = teId.lastIndexOf('.');
+            String tier = dot >= 0 ? teId.substring(dot + 1) : teId;
+            if (!tier.isEmpty()) {
+                keys.add("tile." + modid + ":" + tier + ".name");
+                keys.add("tile." + modid + ":" + teId + ".name");
+                keys.add("tile." + tier + ".name");
+            }
+        }
+        keys.add("tile." + modid + ":" + shortName + ".name");
+        keys.add("tile." + shortName + ".name");
+        for (String k : keys) {
+            String st = statTrans(cl, k);
+            if (st != null) return st;
+            String lang = MtnVisual.LANG.get(k);
+            if (lang != null && !lang.isEmpty()) return lang;
+        }
+        return MtnVisual.humanize(shortName);
+    }
+
+    /** Resolve a 1.7.10 item's display name (getItemStackDisplayName first, then lang, then humanize). */
+    private static String resolveItemName(ClassLoader cl, Object item, String unloc, String modid, String shortName) {
+        if (MtnVisual.breakLang) return MtnVisual.resolve(unloc + ".name");
+        try {
+            Class<?> stackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
+            Object stack = stackCl.getConstructor(cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item"))
+                    .newInstance(item);
+            Object r = item.getClass().getMethod("getItemStackDisplayName", stackCl).invoke(item, stack);
+            String s = String.valueOf(r);
+            if (s != null && !s.isEmpty()) {
+                boolean looksKey = s.startsWith("tile.") || s.startsWith("item.") || s.equals(unloc + ".name");
+                if (!looksKey) return s; // already localized
+                String fromKey = MtnVisual.LANG.get(s);
+                if (fromKey != null) return fromKey;
+                String st = statTrans(cl, s);
+                if (st != null) return st;
+            }
+        } catch (Throwable ignore) { }
+        String k = unloc + ".name";
+        String st = statTrans(cl, k);
+        if (st != null) return st;
+        String lang = MtnVisual.LANG.get(k);
+        if (lang != null && !lang.isEmpty()) return lang;
+        lang = MtnVisual.LANG.get(unloc);
+        if (lang != null && !lang.isEmpty()) return lang;
+        return MtnVisual.humanize(shortName);
+    }
+
+    /** Best-effort 1.7.10 icon name (IIcon.getIconName) or a heuristic from id/class/unloc. */
+    private static String resolveIcon(ClassLoader cl, boolean isBlock, Object obj, String modid, String shortName) {
+        if (MtnVisual.breakAssets) return "";
+        try {
+            String iicon = null;
+            if (!isBlock) {
+                try {
+                    Object ii = obj.getClass().getMethod("getIconFromDamage", int.class).invoke(obj, 0);
+                    if (ii != null) iicon = (String) ii.getClass().getMethod("getIconName").invoke(ii);
+                } catch (Throwable ignore) { }
+            } else {
+                for (String mn : new String[]{"getBlockTextureFromSide", "func_149691_a"}) {
+                    try {
+                        Object ii = obj.getClass().getMethod(mn, int.class).invoke(obj, 0);
+                        if (ii != null) { iicon = (String) ii.getClass().getMethod("getIconName").invoke(ii); break; }
+                    } catch (Throwable ignore) { }
+                }
+            }
+            if (iicon != null && !iicon.isEmpty()) {
+                int ci = iicon.indexOf(':');
+                String base = ci >= 0 ? iicon.substring(ci + 1) : iicon;
+                if (base.endsWith(".png")) base = base.substring(0, base.length() - 4);
+                return base;
+            }
+        } catch (Throwable ignore) { }
+        // heuristic: use the registry short name (lowercased variants resolved by the generator)
+        return shortName;
+    }
+
+    /** 1.7.10 IInventory title of a tile entity: getInventoryName()/func_145818_k_() -> localized. */
+    private static String resolveTeTitle(ClassLoader cl, Object te, String teId) {
+        if (MtnVisual.breakLang) return MtnVisual.resolve(teId);
+        String key = null;
+        try {
+            for (String mn : new String[]{"getInventoryName", "func_145818_k_"}) {
+                try { key = String.valueOf(te.getClass().getMethod(mn).invoke(te)); break; }
+                catch (Throwable ignore) { }
+            }
+        } catch (Throwable ignore) { }
+        if (key != null) {
+            String st = statTrans(cl, key);
+            if (st != null) return st;
+            String lang = MtnVisual.LANG.get(key);
+            if (lang != null && !lang.isEmpty()) return lang;
+        }
+        return MtnVisual.humanize(teId);
     }
 
     /** Best effort: getBlockHardness(null,...) on a real world-less block, fall back to the public
@@ -2550,10 +2717,16 @@ public class PhantomBridge implements ModInitializer {
                         // Item instead) to prove the new invariant actually catches the gap (RED) and
                         // that the default path is green (see reports/MTN-MORE-TESTS-001).
                         Item proxyItem;
+                        // MTN-VISUAL-001: bridged blocks carry their resolved display name (lang or
+                        // humanized) instead of the raw registry id. The -Dphantom.breakBlockItems
+                        // RED hook STILL registers a plain Item (no name) to prove that invariant.
+                        String blockName = facts.length >= 15 ? String.valueOf(facts[14]) : MtnVisual.humanize(shortName);
+                        if (blockName == null || blockName.isEmpty()) blockName = MtnVisual.humanize(shortName);
                         if (Boolean.parseBoolean(System.getProperty("phantom.breakBlockItems", "false"))) {
                             proxyItem = new Item(new Item.Settings()); // BREAK-PROOF: no BlockItem
                         } else {
-                            proxyItem = new BlockItem(proxy, new Item.Settings());
+                            proxyItem = new MtnNamedBlockItem(proxy, new Item.Settings(),
+                                    MtnVisual.breakLang ? MtnVisual.resolve(shortName) : blockName);
                         }
                         Registry.register(Registries.ITEM, pid, proxyItem);
                             addProxyToCreativeTab(pid, new ItemStack(proxyItem), true);
@@ -2564,12 +2737,17 @@ public class PhantomBridge implements ModInitializer {
                                     + "); hardness=" + hardness + " resistance=" + resistance + " light=" + light
                                     + " mapColor=" + color + "; RegLOOKUP=" + (got == proxy ? "SELF" : String.valueOf(got)));
                         } else {
-                            Item proxy = new Item(new Item.Settings());
+                            // MTN-VISUAL-001: bridged plain items show their resolved display name.
+                            String itemName = facts.length >= 8 ? String.valueOf(facts[7]) : MtnVisual.humanize(shortName);
+                            if (itemName == null || itemName.isEmpty()) itemName = MtnVisual.humanize(shortName);
+                            Item proxy = new MtnNamedItem(new Item.Settings(),
+                                    MtnVisual.breakLang ? MtnVisual.resolve(shortName) : itemName);
                             Registry.register(Registries.ITEM, pid, proxy);
                             addProxyToCreativeTab(pid, new ItemStack(proxy), false);
                             phantomProxyRegistered.incrementAndGet();
                             LOG.info("phantom.proxy: registered 1.21.1 item " + pid
-                                    + " <- phantom id=" + id + " regName='" + regName + "'");
+                                    + " <- phantom id=" + id + " regName='" + regName
+                                    + "' name='" + itemName + "'");
                         }
                     } catch (Throwable t) {
                         phantomProxyFailed.incrementAndGet();

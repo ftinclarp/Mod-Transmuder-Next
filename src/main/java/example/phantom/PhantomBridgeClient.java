@@ -1,8 +1,11 @@
 package example.phantom;
 
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.rendereregistry.v1.BlockEntityRendererRegistry;
 import net.minecraft.client.gui.screen.TitleScreen;
+import net.minecraft.client.render.block.entity.ChestBlockEntityRenderer;
 import net.minecraft.client.util.ScreenshotRecorder;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemGroup;
@@ -40,6 +43,21 @@ public class PhantomBridgeClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        // MTN-VISUAL-001: chest-like rendering for proxy-TE blocks (vanilla ChestBlockEntityRenderer /
+        // LidOpenable), and the generated runtime resource pack is installed once the client has
+        // finished its initial resource reload (so the bridged textures/models are actually reloaded).
+        try {
+            if (PhantomBridge.phantomTeProxyBeTypeRegistered()) {
+                BlockEntityRendererRegistry.INSTANCE.register(PhantomBridge.teProxyBlockEntityType(),
+                        ctx -> new ChestBlockEntityRenderer<>(ctx));
+                LOG.info("phantom.visual: registered vanilla ChestBlockEntityRenderer for phantom:te_proxy "
+                        + "(TE-proxy blocks now render as chests, not plain/missing cubes)");
+            }
+        } catch (Throwable t) {
+            LOG.error("phantom.visual: BER registration failed: " + t);
+        }
+        ClientLifecycleEvents.CLIENT_STARTED.register(mc -> MtnVisual.installPack());
+
         // MTN-COVERAGE-EXPAND-001: -Dphantom.idle_secs=N -> the 1.21.1 host does nothing for N
         // seconds then scheduleStop()s, giving the phantom 1.7.10 client (non-runtimeOnly boot)
         // time to reach the main menu and render frames before the JVM exits cleanly.

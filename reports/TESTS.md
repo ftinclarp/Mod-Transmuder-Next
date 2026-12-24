@@ -160,3 +160,38 @@ GREEN: `gui1710: PASS — windowed GuiChest opened on the IronChest TileEntity, 
 `displayGuiScreen`) → `gui1710: BREAK-PROOF GATE OFF ... overall FAIL (result=break-skipped)` →
 exit 1. When `gui1710` is armed, the headless GuiChest/family coverage is skipped so its screens do
 not overwrite the windowed chest on the single shared 1.7.10 client.
+
+---
+
+## MTN-VISUAL-001 — bridged localization + textures/models (added 2026-12-24)
+
+The proxy bridge now carries **resolved display names** (parsed `en_US.lang` + `StatCollector`/
+`getLocalizedName` hints, tier-metadata-key candidates) and generates a **runtime resource pack**
+with the mods' textures + 1.21.1 item/block models + blockstates into
+`<configDir>/mtn/1.7.10/generated-resources` (auto-enabled, lowercase paths, idempotent marker).
+TE-proxy blocks render as **chests** (vanilla `ChestBlockEntityRenderer` via `LidOpenable`).
+
+New selftest checks (`visual.*`, 9) in the plain selftest (`-Dphantom.runtimeOnly -Dphantom.selftest`):
+
+| # | check | asserts |
+|---|---|---|
+| a | `visual.lang_item_name` | `mtnexample:myitem` shows **My Item** (not raw id) |
+| b | `visual.lang_block_item_name` | `mtnexample:myblock` shows a resolved name (no raw id / `tile.`) |
+| c | `visual.lang_upgrade_name` | `ironchest:irongoldupgrade` shows **Iron to Gold Chest Upgrade** |
+| d | `visual.lang_container_title` | proxy container title resolves to **Iron Chest** (never the raw `"MTN TE ..."`) |
+| e | `visual.assets_pack_installed` | the `mtn_generated` runtime pack is registered on the client |
+| f | `visual.assets_models_generated` | generated model/texture files exist for bridged items + blocks |
+| g | `visual.texture_resolves` | the item texture resolves from the loaded pack (no missing checker, no uppercase-path rejection) |
+| h | `visual.models_resolve` | the generated model json resolves from the loaded pack |
+| i | `gui1211.place_and_stage` (new) | the GUI phase places the proxy chest and stages a bridged upgrade item |
+
+GREEN: **RESULT: 61 checks, 0 FAILURES** (exit 0) — includes the existing `te.*` (52) + `gui1211.*`
+(9) + `visual.*` (8) + container-title wired into `openContainer`. Screenshots now also include
+`reports/VISUAL-1211-chest-world.png` (in-world chest BER) and `GUI-1211-open.png` shows the title
+**Iron Chest** + the bridged upgrade item in slot 1.
+
+RED proofs: `-Dphantom.breakLang=true` → 4 FAILURES (`visual.lang_*` + `visual.lang_container_title`)
+exit 1; `-Dphantom.breakAssets=true` → 3 FAILURES (`assets_models_generated`, `texture_resolves`,
+`models_resolve`) exit 1. Both reverted → GREEN. Windowed `gui1710`, smoke (8/8) and
+`FABRIC_API=1` parity (captured=13 registered=13 failed=0 title=1) stay GREEN. Details:
+`reports/MTN-VISUAL-001-VERIFY.md`.

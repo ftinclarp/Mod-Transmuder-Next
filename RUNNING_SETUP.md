@@ -265,3 +265,36 @@ Notes verified on this host:
 - Pass the usual `-Dphantom.touch=true` / `-Dphantom.selftest=true` /
   `-Dphantom.coverage=true` flags through the script for the corresponding mode;
   the client stays hidden (no `-Dphantom.showWindow`).
+
+---
+
+## MTN-VISUAL-001 — bridged localization + generated assets (added 2026-12-24)
+
+- **Resolved names.** Every bridged item/block/container shows its localized display name
+  (host-parsed `assets/<modid>/lang/en_US.lang` + `en_us.lang`; 1.7.10 `StatCollector` /
+  `getLocalizedName` / `getItemStackDisplayName` as hints; tier-metadata-key candidates for blocks).
+  Container titles (`TileEntity.getInventoryName`) fall back to the resolved block name when no
+  `container.*`/translation exists — never the raw `"MTN TE ..."` string. The models/names apply in
+  inventory, hotbar, creative tabs and `/give`.
+- **Generated runtime resource pack.** The host generates (idempotent `.mtn-generated` marker,
+  regenerated on mod-set change) `<configDir>/mtn/1.7.10/generated-resources`:
+  `pack.mcmeta` + `assets/<modid>/textures/**` (1.7.10 `items`/`blocks` re-homed to 1.21.1
+  `item`/`block`; filenames lowercased) + `models/item|block/*.json` + `blockstates/*.json` for
+  every bridged entry. It is **auto-enabled** as a client pack (`mtn_generated`, top, fixed) at
+  `CLIENT_STARTED` — no manual enabling, no mixins.
+- **Chest rendering.** Proxy-TE blocks (IronChest, chest-like) render as **real chests** via the
+  vanilla `ChestBlockEntityRenderer` (`MtnProxyBlockEntity implements LidOpenable`); plain blocks
+  use generated `cube_all` models; missing textures fall back to safe vanilla placeholders.
+- **Checks.** Selftest is now 61 checks: new `visual.lang_*` (item/block/upgrade names +
+  container title), `visual.assets_pack_installed`, `visual.assets_models_generated`,
+  `visual.texture_resolves`, `visual.models_resolve`, plus `gui1211.place_and_stage` (the GUI phase
+  stages a bridged upgrade item and captures an in-world chest screenshot). RED:
+  `-Dphantom.breakLang=true` → 4 FAILURES; `-Dphantom.breakAssets=true` → 3 FAILURES. Both forwarded
+  to the client JVM by `build.gradle`. Screenshots: `reports/GUI-1211-open.png` (title **Iron
+  Chest** + bridged upgrade in slot 1), `reports/VISUAL-1211-chest-world.png` (in-world chest BER).
+- Recipe (plain, GREEN): `scripts/run-headless.sh -Dphantom.runtimeOnly=true -Dphantom.selftest=true`
+  → 61/61; windowed 1.7.10 GuiChest unchanged
+  (`-Dphantom.world=12345 -Dphantom.worldDriven=true -Dphantom.showWindow=true
+  -Dphantom.gui1710=true -Dphantom.idle_secs=40`); parity
+  `FABRIC_API=1 scripts/launcher-parity-smoke.sh` → 13/13. Full matrix + proofs:
+  `reports/MTN-VISUAL-001-VERIFY.md`.

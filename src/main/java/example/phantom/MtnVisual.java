@@ -1,0 +1,468 @@
+package example.phantom;
+
+import net.fabricmc.fabric.api.resource.ModResourcePack;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.resource.DirectoryResourcePack;
+import net.minecraft.resource.ResourcePackInfo;
+import net.minecraft.resource.ResourcePackManager;
+import net.minecraft.resource.ResourcePackProfile;
+import net.minecraft.resource.ResourcePackProvider;
+import net.minecraft.resource.ResourcePackSource;
+import net.minecraft.resource.ResourceType;
+import net.minecraft.text.Text;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.File;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
+
+/**
+ * MTN-VISUAL-001: bridge 1.7.10 localization + textures/models into 1.21.1.
+ *
+ * <ul>
+ *   <li><b>Lang</b>: parses every runtime mod jar's {@code assets/<modid>/lang/en_US.lang}
+ *       (and {@code en_us.lang}) into {@link #LANG}; items/blocks/containers resolve their display
+ *       names from those keys (with StatCollector as a secondary hint during capture).</li>
+ *   <li><b>Assets</b>: extracts {@code assets/<nn>/textures/**} of every runtime mod jar and
+ *       generates 1.21.1 item/block models + blockstates into
+ *       {@code <configDir>/mtn/1.7.10/generated-resources/}, idempotent via a mod-set hash marker.</li>
+ *   <li><b>Runtime pack</b>: {@link #installPack} registers the directory as an always-enabled
+ *       client resource pack (no manual enabling).</li>
+ * </ul>
+ * Host-side only; runs against the phantom classloader only via the callbacks in PhantomBridge.
+ */
+public final class MtnVisual {
+    private static final Logger LOG = LoggerFactory.getLogger("phantom-visual");
+
+    /** All parsed en_US/en_us lang key->value pairs across all runtime mod jars. */
+    public static final Map<String, String> LANG = new HashMap<>();
+    /** Bridged item/block display names, keyed "<modid>:<shortName>" (Text.literal source). */
+    public static final Map<String, String> RESOLVED_NAMES = new HashMap<>();
+    /** Proxy-container inventory titles, keyed by 1.7.10 TE registry id (e.g. "IronChest.IRON"). */
+    public static final Map<String, String> CONTAINER_TITLES = new HashMap<>();
+    /** Bridged item/block icon base names, keyed "<modid>:<shortName>" (texture path, no ext/dir). */
+    public static final Map<String, String> ICONS = new HashMap<>();
+
+    public static boolean breakLang = false;
+    public static boolean breakAssets = false;
+    public static boolean packInstalled = false;
+    private static boolean generatedThisRun = false;
+
+    private MtnVisual() { }
+
+    /** <configDir>/mtn/1.7.10/generated-resources — the runtime resource pack root. */
+    public static Path generatedResourcesDir() {
+        return example.phantom.payload.MtnPayload.extractDir().resolve("generated-resources");
+    }
+
+    /** The always-enabled runtime resource pack name. */
+    public static String packName() {
+        return "mtn_generated";
+    }
+
+    public static String humanize(String raw) {
+        if (raw == null || raw.isEmpty()) return raw;
+        String s = raw;
+        if (s.contains(".")) s = s.substring(s.lastIndexOf('.') + 1);
+        if (s.contains("\"")) s = s.replace("\"", "");
+        s = s.replace('_', ' ').replace(':', ' ');
+        // split camelCase + digits -> words
+        StringBuilder out = new StringBuilder();
+        char prev = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isUpperCase(c) && i > 0 && (Character.isLowerCase(prev) || Character.isDigit(prev))) {
+                out.append(' ');
+            }
+            out.append(c);
+            prev = c;
+        }
+        String r = out.toString().replaceAll("\\s+", " ").trim();
+        if (r.isEmpty()) return raw;
+        return Character.toUpperCase(r.charAt(0)) + r.substring(1);
+    }
+
+    /** RED hook (breakLang): every resolution returns the raw key prefixed so the localized checks FAIL. */
+    public static String resolve(String key) {
+        if (breakLang) return "<break-lang>" + key;
+        String v = LANG.get(key);
+        if (v != null && !v.isEmpty()) return v;
+        return humanize(key);
+    }
+
+    // ---------------------------------------------------------------- lang
+
+    /** Parse en_US.lang / en_us.lang from every runtime mod jar into {@link #LANG}. */
+    public static void parseAllLangs(List<File> modJars) {
+        if (breakLang) {
+            LOG.warn("phantom.visual: LANG parse SKIPPED (-Dphantom.breakLang=true) -> names fall back to raw/humanized (RED proof)");
+            return;
+        }
+        int files = 0, parsed = 0;
+        for (File jar : modJars) {
+            int[] f = parseLangJar(jar);
+            files += f[0];
+            parsed += f[1];
+        }
+        LOG.info("phantom.visual: parsed " + files + " lang file(s), " + parsed + " key(s) "
+                + "(breakLang=" + breakLang + ")");
+    }
+
+    /** Returns {langFiles, keysParsed}. Recognises en_US.lang and en_us.lang (first wins). */
+    private static int[] parseLangJar(File jar) {
+        String[] recognised = { "en_US.lang", "en_us.lang" };
+        int[] out = { 0, 0 };
+        try (JarFile jf = new JarFile(jar)) {
+            Set<String> seenMod = new HashSet<>();
+            Enumeration<JarEntry> en = jf.entries();
+            while (en.hasMoreElements()) {
+                JarEntry e = en.nextElement();
+                String n = e.getName();
+                if (e.isDirectory() || !n.startsWith("assets/")) continue;
+                boolean isLang = false;
+                for (String r : recognised) if (n.endsWith("/" + r)) { isLang = true; break; }
+                if (!isLang) continue;
+                String mod = n.substring("assets/".length());
+                int slash = mod.indexOf('/');
+                if (slash > 0) mod = mod.substring(0, slash);
+                String k = mod + "/" + n.substring(n.lastIndexOf('/') + 1);
+                if (!seenMod.add(k)) continue;
+                int cnt = 0;
+                try (InputStream in = jf.getInputStream(e)) {
+                    String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                    for (String line : text.split("\n")) {
+                        line = line.trim();
+                        if (line.isEmpty() || line.startsWith("#")) continue;
+                        int eq = line.indexOf('=');
+                        if (eq <= 0) continue;
+                        String key = line.substring(0, eq).trim();
+                        String val = line.substring(eq + 1).trim();
+                        if (key.isEmpty()) continue;
+                        LANG.putIfAbsent(key, val);
+                        cnt++;
+                    }
+                }
+                out[0]++;
+                out[1] += cnt;
+            }
+        } catch (Throwable t) {
+            LOG.warn("phantom.visual: parseLangJar(" + jar.getName() + ") failed: " + t);
+        }
+        return out;
+    }
+
+    // ---------------------------------------------------------------- assets + models
+
+    /** Idempotent generation of the runtime resource pack for the given mod jars + bridged facts. */
+    public static void extractAndGenerate(List<File> modJars, List<Object[]> facts) {
+        Path root = generatedResourcesDir();
+        Path marker = root.resolve(".mtn-generated");
+        String signature = modSignature(modJars, facts);
+        if (!breakAssets && Files.isDirectory(root) && Files.isRegularFile(marker)) {
+            try {
+                String prev = new String(Files.readAllBytes(marker), StandardCharsets.UTF_8);
+                if (signature.equals(prev)) {
+                    LOG.info("phantom.visual: generated-resources up to date (marker hash matches; idempotent) -> " + root);
+                    return;
+                }
+            } catch (Throwable t) { /* fall through to regenerate */ }
+        }
+        LOG.info("phantom.visual: generating runtime resource pack at " + root
+                + (breakAssets ? " (BREAK: -Dphantom.breakAssets=true -> assets/models SKIPPED)" : ""));
+        try {
+            if (Files.isDirectory(root)) {
+                try (java.util.stream.Stream<Path> walk = Files.walk(root)) {
+                    walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                        try { Files.delete(p); } catch (Throwable ignored) { }
+                    });
+                }
+            }
+            Files.createDirectories(root);
+            // pack.mcmeta
+            int fmt = net.minecraft.SharedConstants.getGameVersion().getResourceVersion(ResourceType.CLIENT_RESOURCES);
+            Files.write(root.resolve("pack.mcmeta"), (
+                    "{\"pack\":{\"pack_format\":" + fmt + ",\"description\":\"MTN bridged 1.7.10 resources\"}}")
+                    .getBytes(StandardCharsets.UTF_8));
+            if (breakAssets) {
+                LOG.warn("phantom.visual: breakAssets -> no textures/models copied; pack empty (RED proof B)");
+            } else {
+                int tex = 0;
+                for (File jar : modJars) tex += extractTexturesFromJar(jar, root);
+                generateModels(root, facts);
+                LOG.info("phantom.visual: extracted " + tex + " texture(s) + models into " + root);
+            }
+            Files.write(marker, signature.getBytes(StandardCharsets.UTF_8));
+            generatedThisRun = true;
+        } catch (Throwable t) {
+            LOG.error("phantom.visual: generation FAILED: " + t, t);
+        }
+    }
+
+    private static String modSignature(List<File> modJars, List<Object[]> facts) {
+        StringBuilder sb = new StringBuilder();
+        for (File j : modJars) {
+            sb.append(j.getName()).append(':').append(j.length()).append(':').append(j.lastModified()).append(';');
+        }
+        sb.append("facts=").append(facts.size());
+        sb.append("|lang=").append(LANG.size());
+        for (String k : new java.util.TreeSet<>(RESOLVED_NAMES.keySet())) sb.append(k).append("=").append(RESOLVED_NAMES.get(k)).append(';');
+        for (String k : new java.util.TreeSet<>(CONTAINER_TITLES.keySet())) sb.append(k).append("=").append(CONTAINER_TITLES.get(k)).append(';');
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] d = md.digest(sb.toString().getBytes(StandardCharsets.UTF_8));
+            StringBuilder h = new StringBuilder();
+            for (byte b : d) h.append(String.format("%02x", b));
+            return h.toString();
+        } catch (Throwable t) {
+            return String.valueOf(sb.toString().hashCode());
+        }
+    }
+
+    /** Copy a mod jar's {@code assets/<ns>/textures/**} into the pack with 1.21.1 paths and LOWERCASE
+     *  filenames (vanilla resource packs reject uppercase paths). {@code items}->{@code item},
+     *  {@code blocks}->{@code block}; other dirs preserved. Our own models reference the lowercase names. */
+    private static int extractTexturesFromJar(File jar, Path root) {
+        int copied = 0;
+        try (JarFile jf = new JarFile(jar)) {
+            Enumeration<JarEntry> en = jf.entries();
+            while (en.hasMoreElements()) {
+                JarEntry e = en.nextElement();
+                if (e.isDirectory()) continue;
+                String n = e.getName();
+                int iTex = n.indexOf("/textures/");
+                if (!n.startsWith("assets/") || iTex < 0) continue;
+                String rel = iTex + "/textures/".length() > 0 ? n.substring(iTex) : n; // "/textures/..."
+                if (rel.startsWith("/")) rel = rel.substring(1);
+                String targetRel = rel;
+                if (rel.startsWith("textures/items/")) targetRel = "textures/item/" + rel.substring("textures/items/".length());
+                else if (rel.startsWith("textures/blocks/")) targetRel = "textures/block/" + rel.substring("textures/blocks/".length());
+                int slash = targetRel.lastIndexOf('/');
+                if (slash >= 0 && slash < targetRel.length() - 1) {
+                    String dir = targetRel.substring(0, slash + 1);
+                    String fn = targetRel.substring(slash + 1).toLowerCase(java.util.Locale.ROOT);
+                    targetRel = dir + fn;
+                }
+                Path target = root.resolve("assets").resolve(n.substring("assets/".length(), iTex)).resolve(targetRel).normalize();
+                if (!target.startsWith(root)) continue;
+                Files.createDirectories(target.getParent());
+                try (InputStream in = jf.getInputStream(e)) {
+                    Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+                copied++;
+            }
+        } catch (Throwable t) {
+            LOG.warn("phantom.visual: extractTexturesFromJar(" + jar.getName() + ") failed: " + t);
+        }
+        return copied;
+    }
+
+    /** Emit item/block models + blockstates for every bridged fact. */
+    private static void generateModels(Path root, List<Object[]> facts) {
+        int items = 0, blocks = 0;
+        List<String> itemsNames = new ArrayList<>(), blockNames = new ArrayList<>();
+        for (Object[] factsArr : facts) {
+            try {
+                boolean isBlock = Boolean.TRUE.equals(factsArr[0]);
+                String modid = String.valueOf(factsArr[1]);
+                String shortName = String.valueOf(factsArr[2]);
+                String pid = modid + ":" + shortName;
+                String icon = ICONS.get(pid);
+                Path assets = root.resolve("assets").resolve(modid);
+                if (isBlock) {
+                    boolean hasTE = factsArr.length >= 14 && Boolean.TRUE.equals(factsArr[10]);
+                    String tex = icon;
+                    // ensure a block texture exists; else fall back to stone/chest placeholder
+                    String resolvedTex = ensureTexture(assets, "block", tex, "stone");
+                    if (hasTE) {
+                        // chest-like: use the tier chest texture if we can find one (model/ dir of the same mod)
+                        String tier = ensureChestTexture(assets, shortName, tex, resolvedTex);
+                        writeJson(assets.resolve("models/block").resolve(shortName + ".json"),
+                                "{\"parent\":\"minecraft:block/cube_all\",\"textures\":{\"all\":\"" + modid + ":block/" + tier + "\"}}");
+                        writeJson(assets.resolve("blockstates").resolve(shortName + ".json"),
+                                "{\"variants\":{\"\":[{\"model\":\"" + modid + ":block/" + shortName + "\"}]}}");
+                    } else {
+                        writeJson(assets.resolve("models/block").resolve(shortName + ".json"),
+                                "{\"parent\":\"minecraft:block/cube_all\",\"textures\":{\"all\":\"" + modid + ":block/" + resolvedTex + "\"}}");
+                        writeJson(assets.resolve("blockstates").resolve(shortName + ".json"),
+                                "{\"variants\":{\"\":[{\"model\":\"" + modid + ":block/" + shortName + "\"}]}}");
+                    }
+                    writeJson(assets.resolve("models/item").resolve(shortName + ".json"),
+                            "{\"parent\":\"" + modid + ":block/" + shortName + "\"}");
+                    blocks++;
+                    blockNames.add(shortName);
+                } else {
+                    String tex = ensureTexture(assets, "item", icon, "iron_ingot");
+                    writeJson(assets.resolve("models/item").resolve(shortName + ".json"),
+                            "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"" + modid + ":item/" + tex + "\"}}");
+                    items++;
+                    itemsNames.add(shortName);
+                }
+            } catch (Throwable t) {
+                LOG.warn("phantom.visual: model gen for " + java.util.Arrays.toString((Object[]) factsArr) + " failed: " + t);
+            }
+        }
+        LOG.info("phantom.visual: generated " + blocks + " block model(s) [" + String.join(",", blockNames)
+                + "] + " + items + " item model(s) [" + String.join(",", itemsNames) + "]");
+    }
+
+    /** Ensure a texture exists at assets/<modid>/textures/<kind>/<name>.png, applying 1.7.10 naming
+     *  heuristics; returns the actual filename (fallback <vanillaFallback>). */
+    private static String ensureTexture(Path assets, String kind, String name, String vanillaFallback) {
+        if (name == null || name.isEmpty()) return vanillaFallback;
+        Path texDir = assets.resolve("textures").resolve(kind);
+        List<String> candidates = new ArrayList<>();
+        candidates.add(name);
+        candidates.add(name.toLowerCase());
+        candidates.add(shorten(name));
+        // also try under the old 1.7.10 plural dir
+        for (String c : new ArrayList<>(candidates)) {
+            if (Files.isRegularFile(texDir.resolve(c + ".png"))) return c;
+            String old = "items".equals(kind) ? findPlural(assets, "items", c)
+                    : "block".equals(kind) ? findPlural(assets, "blocks", c) : null;
+            if (old != null) {
+                try { copyFile(assets, old, texDir.resolve(c + ".png")); }
+                catch (Throwable t) { }
+                return c;
+            }
+        }
+        // model/ dir copy for chest textures
+        if ("block".equals(kind)) {
+            for (String c : candidates) {
+                Path m = assets.resolve("textures/model").resolve(c + ".png");
+                if (Files.isRegularFile(m)) {
+                    try {
+                        Files.createDirectories(texDir);
+                        Files.copy(m, texDir.resolve(c + ".png"), StandardCopyOption.REPLACE_EXISTING);
+                        return c;
+                    } catch (Throwable t) { }
+                }
+            }
+        }
+        return vanillaFallback;
+    }
+
+    private static String findPlural(Path assets, String pluralDir, String name) {
+        Path d = assets.resolve("textures").resolve(pluralDir);
+        if (!Files.isDirectory(d)) return null;
+        try (java.util.stream.Stream<Path> st = Files.list(d)) {
+            for (Path p : st.toList()) {
+                String fn = p.getFileName().toString();
+                if (fn.equals(name + ".png") || fn.equalsIgnoreCase(name + ".png")) return p.getFileName().toString();
+            }
+        } catch (Throwable t) { }
+        return null;
+    }
+
+    private static void copyFile(Path assets, String oldName, Path target) throws Exception {
+        Path src = null;
+        Path itemsDir = assets.resolve("textures/items");
+        Path blocksDir = assets.resolve("textures/blocks");
+        if (Files.isRegularFile(itemsDir.resolve(oldName))) src = itemsDir.resolve(oldName);
+        else if (Files.isRegularFile(blocksDir.resolve(oldName))) src = blocksDir.resolve(oldName);
+        if (src == null) return;
+        Files.createDirectories(target.getParent());
+        Files.copy(src, target, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /** Chest blocks: prefer a tier chest texture (model/ of the mod, or a blocks/<name> chest). */
+    private static String ensureChestTexture(Path assets, String shortName, String icon, String fallbackTex) {
+        // try known chest texture names in texture/model/
+        List<String> names = new ArrayList<>();
+        if (icon != null && !icon.isEmpty()) names.add(icon);
+        names.add(shortName);
+        names.add(shortName.replace("block", ""));
+        names.add("ironchest");
+        for (String c : names) {
+            if (c.isEmpty()) continue;
+            Path m = assets.resolve("textures/model").resolve(c + ".png");
+            if (Files.isRegularFile(m)) {
+                try {
+                    Path texDir = assets.resolve("textures/block");
+                    Files.createDirectories(texDir);
+                    Files.copy(m, texDir.resolve(shortName + ".png"), StandardCopyOption.REPLACE_EXISTING);
+                    return shortName;
+                } catch (Throwable t) { }
+            }
+            Path b = assets.resolve("textures/block").resolve(shortName + ".png");
+            if (Files.isRegularFile(b)) return shortName;
+        }
+        return fallbackTex;
+    }
+
+    private static String shorten(String s) {
+        // irongoldupgrade -> ironGoldUpgrade style not generic; drop leading "block" for blocks already handled
+        return s;
+    }
+
+    private static String writeJson(Path p, String json) throws Exception {
+        Files.createDirectories(p.getParent());
+        Files.write(p, json.getBytes(StandardCharsets.UTF_8));
+        return p.toString();
+    }
+
+    // ---------------------------------------------------------------- runtime pack
+
+    /** Register the generated directory as an always-enabled client resource pack (client env only). */
+    public static void installPack() {
+        if (!Files.isDirectory(generatedResourcesDir())) {
+            LOG.info("phantom.visual: no generated-resources -> runtime pack not installed");
+            return;
+        }
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if (mc == null) return;
+        try {
+            ResourcePackManager mgr = mc.getResourcePackManager();
+            String name = packName();
+            if (mgr.hasProfile(name)) { packInstalled = true; return; }
+            java.lang.reflect.Field f = net.minecraft.resource.ResourcePackManager.class.getDeclaredField("providers");
+            f.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            Set<ResourcePackProvider> providers = (Set<ResourcePackProvider>) f.get(mgr);
+            Path root = generatedResourcesDir();
+            ResourcePackProvider provider = consumer -> {
+                ResourcePackInfo info = new ResourcePackInfo(name, Text.literal("Mod-Transmuder-Next bridged 1.7.10 resources"),
+                        ResourcePackSource.BUILTIN, java.util.Optional.empty());
+                ResourcePackProfile.PackFactory factory = new ResourcePackProfile.PackFactory() {
+                    @Override
+                    public net.minecraft.resource.ResourcePack open(ResourcePackInfo pi) {
+                        ResourcePackInfo inner = new ResourcePackInfo(name, Text.literal("MTN 1.7.10 resources"),
+                                ResourcePackSource.BUILTIN, java.util.Optional.empty());
+                        return new DirectoryResourcePack(inner, root);
+                    }
+                    @Override
+                    public net.minecraft.resource.ResourcePack openWithOverlays(ResourcePackInfo pi, ResourcePackProfile.Metadata metadata) {
+                        return open(pi);
+                    }
+                };
+                ResourcePackProfile profile = ResourcePackProfile.create(info, factory, ResourceType.CLIENT_RESOURCES,
+                        new net.minecraft.resource.ResourcePackPosition(true,
+                                net.minecraft.resource.ResourcePackProfile.InsertionPosition.TOP, true));
+                consumer.accept(profile);
+            };
+            providers.add(provider);
+            mgr.scanPacks();
+            if (!mgr.getEnabledIds().contains(name)) {
+                try { mgr.enable(name); } catch (Throwable ignore) { }
+            }
+            packInstalled = mgr.hasProfile(name);
+            LOG.info("phantom.visual: runtime resource pack '" + name + "' registered (packInstalled="
+                    + packInstalled + ") -> reloading resources");
+            mc.reloadResources();
+        } catch (Throwable t) {
+            LOG.error("phantom.visual: installPack failed: " + t, t);
+        }
+    }
+}

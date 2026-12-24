@@ -311,3 +311,32 @@ manager serves them via the loader's getResource fallback; the zero-flag auto-ex
 them. Verified render: the 1.7.10 title-screen panorama captures textured (45k distinct colors;
 blue sky + green terrain), proving in-world block textures load. Sound remains silent under
 headless Xvfb (OpenAL single-context + ALSOFT_DRIVERS=null), as before.
+
+## 24. 1.7.10 localization / container titles — BRIDGED (MTN-VISUAL-001), residual gaps
+
+Bridged items/blocks/containers now resolve localized display names: the host parses each runtime
+mod's `assets/<modid>/lang/en_US.lang` + `en_us.lang`; capture also uses the 1.7.10
+`StatCollector`/`getLocalizedName`/`getItemStackDisplayName` as hints; block names get
+tier/metadata-key candidates (e.g. `IronChest.IRON` -> `tile.ironchest:IRON.name`) because the real
+mod's `Block.getUnlocalizedName()` (`tile.IronChest`) does not equal the lang key. Container titles
+come from `TileEntity.getInventoryName()`; when no lang/translation exists (IronChest has no
+`container.*` lang keys) they fall back to the resolved **block name** ("Iron Chest"), never the raw
+"MTN TE ..." string. Residual gaps:
+- **`container.*` keys absent from mod lang files** — the vanilla per-container title and the
+  IronChest java-registered translations are not visible to the host lang parser; resolved via the
+  block-name fallback (correct value here, but a mod whose container title differs materially from
+  its block name would need an explicit mapping).
+- **Non-lowercase texture paths** (IronChest `ironGoldUpgrade.png`) — vanilla 1.21.1 resource packs
+  reject uppercase paths, so the generator normalizes filenames to lowercase in the pack.
+- **Custom tiered chest textures / model shape** — vanilla `ChestBlockEntityRenderer` binds
+  `minecraft:entity/chest/normal` for every TE-proxy block; the extracted per-tier texture
+  (`textures/model/ironchest.png` -> `textures/block/blockironchest.png`) currently feeds the
+  cube_all fallback model/item icon only. A custom BER binding the tier sprite in `CHEST_ATLAS`
+  (and a hand-built element chest model) would render the exact IronChest skin; deferred.
+
+## 25. 1.7.10 GUIs beyond the container — OUT OF SCOPE (MTN-VISUAL-001)
+
+Only the container inventory is bridged (`GenericContainerScreen` rows=size/9). Custom 1.7.10 GUIs
+(IronChest `GuiChest` "two player inventory flags", crafting screens, `GuiInventory` interactions)
+are not reproduced on the 1.21.1 host; the 1.7.10 windowed `GuiChest` is evidenced separately.
+Deferred.

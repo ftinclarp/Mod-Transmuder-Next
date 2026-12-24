@@ -78,6 +78,18 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
         return ActionResult.SUCCESS;
     }
 
+    /** MTN-VISUAL-001: resolved container title from the teSource ("teId|teClass") — localised name
+     *  captured from the 1.7.10 TE (e.g. "Iron Chest"), humanized fallback, never a raw source string. */
+    public static String resolvedTitle(String teSource) {
+        if (teSource == null || teSource.isEmpty()) return "Container";
+        String teId = teSource;
+        int pipe = teSource.indexOf('|');
+        if (pipe > 0) teId = teSource.substring(0, pipe);
+        String t = MtnVisual.CONTAINER_TITLES.get(teId);
+        if (t != null && !t.isEmpty()) return t;
+        return MtnVisual.humanize(teId);
+    }
+
     /** Server-side open: builds a vanilla generic container screen handler backed by the proxy BE. */
     public static boolean openContainer(PlayerEntity player, MtnProxyBlockEntity be) {
         if (player == null || be == null) return false;
@@ -89,8 +101,7 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
                 : rows == 4 ? ScreenHandlerType.GENERIC_9X4
                 : rows == 5 ? ScreenHandlerType.GENERIC_9X5
                 : ScreenHandlerType.GENERIC_9X6;
-        String name = be.getTeSource() == null || be.getTeSource().isEmpty()
-                ? "MTN TE Container" : "MTN TE " + be.getTeSource();
+        String name = resolvedTitle(be.getTeSource());
         final int fRows = rows;
         try {
             ScreenHandlerFactory factory = (syncId, inv, p) ->

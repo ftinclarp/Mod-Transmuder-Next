@@ -1,6 +1,6 @@
 # Mod-Transmuder-Next
 
-## Current project status (PARITY / MTN-TE-BRIDGE-001 / MTN-GUI-001)
+## Current project status (PARITY / MTN-TE-BRIDGE-001 / MTN-GUI-001 / MTN-VISUAL-001)
 
 This repo is the Fabric 1.21.1 **host** side of the MTN phantom bridge: it boots a relocated
 1.7.10 + Forge runtime in-process, captures the loaded 1.7.10 mods' registries, and auto-bridges
@@ -14,14 +14,25 @@ packet-opened `GenericContainerScreen` (52-check selftest, 8 new `gui1211.*` che
 and the windowed 1.7.10 client renders a `GuiChest` backed by the real IronChest TileEntity with a
 slot transfer round-trip (+ screenshots). See `reports/MTN-GUI-001-VERIFY.md`.
 
+MTN-VISUAL-001 adds **visual fidelity to the bridge**: bridged 1.7.10 items/blocks/containers get
+their **resolved display names** (parsed `en_US.lang` + `StatCollector`/`getLocalizedName` hints,
+with tier-metadata-key candidates like `tile.ironchest:IRON.name` → "Iron Chest") instead of raw
+ids, and the host generates an auto-enabled **runtime resource pack**
+(`<configDir>/mtn/1.7.10/generated-resources`, lowercase paths, idempotent marker) with the runtime
+mods' textures + 1.21.1 item/block models + blockstates; TE-proxy blocks render as **real chests**
+(vanilla `ChestBlockEntityRenderer` via `LidOpenable`). Selftest 61/61, smoke 8/8, fallback-free;
+RED proofs `-Dphantom.breakLang` / `-Dphantom.breakAssets`. See
+`reports/MTN-VISUAL-001-VERIFY.md`.
+
 - **fabric-api 0.102.0+1.21.1 is a REQUIRED dependency** (creative tabs via ItemGroupEvents,
   interop/tags, registry-sync freezing). The primary parity cell is the with-fabric-api run.
 - Running **without** fabric-api is only a degradation smoke (must not crash, must log a clear
   "fabric-api required / creative tab not populated" warning); it is **not** a 13/13 parity target
   and is unsupported for parity.
-- See `RUNNING_SETUP.md` (build/run, 52-check selftest, TE-bridge + GUI flags),
+- See `RUNNING_SETUP.md` (build/run, 61-check selftest, TE-bridge + GUI + VISUAL flags),
   `docs/ARCHITECTURE.md`, and `reports/MTN-TE-BRIDGE-001-VERIFY.md` / `reports/TE-NOTES.md` /
-  `reports/MTN-GUI-001-VERIFY.md` for the full matrix and RED/GREEN proofs.
+  `reports/MTN-GUI-001-VERIFY.md` / `reports/MTN-VISUAL-001-VERIFY.md` for the full matrix and
+  RED/GREEN proofs.
 
 The `--dry-run --config transmuder.json` CLI skeleton below is the legacy first-stage scaffold and
 is not the operative path.

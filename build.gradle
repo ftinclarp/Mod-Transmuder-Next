@@ -145,6 +145,13 @@ tasks.named("runClient", JavaExec) {
     def phantomBreakGui1710 = System.getProperty("phantom.breakGui1710")
     if (phantomBreakGui1710 != null && !phantomBreakGui1710.isEmpty())
         pjvm.add("-Dphantom.breakGui1710=" + phantomBreakGui1710)
+    // MTN-VISUAL-001: localization / generated-assets RED-proof hooks.
+    def phantomBreakLang = System.getProperty("phantom.breakLang")
+    if (phantomBreakLang != null && !phantomBreakLang.isEmpty())
+        pjvm.add("-Dphantom.breakLang=" + phantomBreakLang)
+    def phantomBreakAssets = System.getProperty("phantom.breakAssets")
+    if (phantomBreakAssets != null && !phantomBreakAssets.isEmpty())
+        pjvm.add("-Dphantom.breakAssets=" + phantomBreakAssets)
     def phantomNoHardDepSkip = System.getProperty("phantom.noHardDepSkip")
     if (phantomNoHardDepSkip != null && !phantomNoHardDepSkip.isEmpty())
         pjvm.add("-Dphantom.noHardDepSkip=" + phantomNoHardDepSkip)

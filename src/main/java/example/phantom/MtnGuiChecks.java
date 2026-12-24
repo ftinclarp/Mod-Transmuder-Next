@@ -57,7 +57,7 @@ public final class MtnGuiChecks {
     public static int tick(MinecraftClient mc, int tickInPhase) {
         ticksInStep++;
         switch (step) {
-            case 1: { // place proxy block + 5 iron ingots, open via real right-click (server thread)
+            case 1: { // place proxy block + stage iron in slot0 + a bridged IronChest upgrade in slot1
                 step = 2;
                 ticksInStep = 0;
                 boolean ok = MtnTeChecks.onServer(server, () -> {
@@ -73,22 +73,45 @@ public final class MtnGuiChecks {
                     s.set(DataComponentTypes.CUSTOM_DATA,
                             net.minecraft.component.type.NbtComponent.of(new net.minecraft.nbt.NbtCompound()));
                     b.setStack(0, s);
+                    // MTN-VISUAL-001: a bridged IronChest upgrade item in slot 1 so the container
+                    // screenshot proves the generated item models render (no missing checker).
+                    ItemStack up = new ItemStack(Registries.ITEM.get(
+                            Identifier.of("ironchest", "irongoldupgrade")));
+                    if (!up.isEmpty()) b.setStack(1, up);
                     b.markDirty();
                     at = p;
                     be = b;
-                    ActionResult r = ((MtnProxyBlock) proxyBlock).onUse(world.getBlockState(p), world, p, sp, null);
-                    boolean rowsOk = sp.currentScreenHandler instanceof GenericContainerScreenHandler
-                            && ((GenericContainerScreenHandler) sp.currentScreenHandler).getRows() == 6;
-                    log("gui1211: placed " + p + " slot0=5 iron; onUse -> " + r
-                            + " serverHandler=" + sp.currentScreenHandler.getClass().getSimpleName() + " rows=6?" + rowsOk);
-                    return r != ActionResult.PASS && rowsOk;
+                    log("gui1211: placed " + p + " slot0=5 iron + slot1="
+                            + (up.isEmpty() ? "(none)" : "irongoldupgrade"));
+                    return true;
                 });
-                PhantomSelftest.checkE("gui1211.open_handler",
-                        "right-click (MtnProxyBlock.onUse) did not open a rows=6 GenericContainerScreenHandler on the server player (breakTeOpen RED proof)",
+                PhantomSelftest.checkE("gui1211.place_and_stage", "could not place the proxy TE block + stage items",
                         () -> ok);
                 return -1;
             }
-            case 2: { // wait for the client to render the GenericContainerScreen (packet-opened)
+            case 2: { // let the client render the placed chest (BER), then screenshot the WORLD view
+                if (ticksInStep == 8) {
+                    log("gui1211: world view of placed chest -> screenshot");
+                    captureScreenshot(mc, "VISUAL-1211-chest-world");
+                }
+                if (ticksInStep >= 10) {
+                    step = 5;
+                    ticksInStep = 0;
+                    boolean opened = MtnTeChecks.onServer(server, () -> {
+                        ActionResult r = ((MtnProxyBlock) proxyBlock).onUse(world.getBlockState(at), world, at, sp, null);
+                        boolean rowsOk = sp.currentScreenHandler instanceof GenericContainerScreenHandler
+                                && ((GenericContainerScreenHandler) sp.currentScreenHandler).getRows() == 6;
+                        log("gui1211: onUse -> " + r
+                                + " serverHandler=" + sp.currentScreenHandler.getClass().getSimpleName() + " rows=6?" + rowsOk);
+                        return r != ActionResult.PASS && rowsOk;
+                    });
+                    PhantomSelftest.checkE("gui1211.open_handler",
+                            "right-click (MtnProxyBlock.onUse) did not open a rows=6 GenericContainerScreenHandler on the server player (breakTeOpen RED proof)",
+                            () -> opened);
+                }
+                return -1;
+            }
+            case 5: { // wait for the client to render the GenericContainerScreen (packet-opened)
                 boolean is = mc.currentScreen instanceof GenericContainerScreen;
                 if (is || ticksInStep > 40) {
                     GenericContainerScreen scr = mc.currentScreen instanceof GenericContainerScreen
@@ -109,23 +132,20 @@ public final class MtnGuiChecks {
                             "the rendered 1.21.1 container screen does not show the 5 iron ingots in slot 0 (BE content not visible / not synced)",
                             () -> slotOk);
                     captureScreenshot(mc, "GUI-1211-open");
-                    step = 3;
+                    step = 6;
                     ticksInStep = 0;
                 }
                 return -1;
             }
-            case 3: { // let the screenshot file land, then transfer (server handler)
+            case 6: { // let the screenshot file land, then transfer (server handler)
                 if (ticksInStep > 3) {
-                    step = 4;
-                    ticksInStep = 0;
-                } else if (ticksInStep > 60) {
-                    step = 4;
+                    step = 7;
                     ticksInStep = 0;
                 }
                 return -1;
             }
-            case 4: { // item transfer container -> player, then player -> container (round-trip)
-                step = 5;
+            case 7: { // item transfer container -> player, then player -> container (round-trip)
+                step = 8;
                 ticksInStep = 0;
                 boolean out = MtnTeChecks.onServer(server, () -> {
                     if (!(sp.currentScreenHandler instanceof GenericContainerScreenHandler)) return false;
@@ -154,8 +174,8 @@ public final class MtnGuiChecks {
                         () -> back);
                 return -1;
             }
-            case 5: { // close the screen on both sides
-                step = 6;
+            case 8: { // close the screen on both sides
+                step = 9;
                 ticksInStep = 0;
                 MtnTeChecks.onServer(server, () -> {
                     if (sp != null) sp.closeHandledScreen();
@@ -165,8 +185,8 @@ public final class MtnGuiChecks {
                 log("gui1211: closed screen (currentScreen=" + (mc.currentScreen == null ? "null" : mc.currentScreen.getClass().getSimpleName()) + ")");
                 return -1;
             }
-            case 6: { // reopen via right-click; assert BE contents persisted
-                step = 7;
+            case 9: { // reopen via right-click; assert BE contents persisted
+                step = 10;
                 ticksInStep = 0;
                 boolean reopened = MtnTeChecks.onServer(server, () -> ((MtnProxyBlock) proxyBlock).onUse(
                         world.getBlockState(at), world, at, sp, null) != ActionResult.PASS
@@ -181,7 +201,7 @@ public final class MtnGuiChecks {
                         () -> reopened && persisted);
                 return -1;
             }
-            case 7: { // wait for client screen to re-open, screenshot again
+            case 10: { // wait for client screen to re-open, screenshot again
                 boolean is = mc.currentScreen instanceof GenericContainerScreen;
                 if (is || ticksInStep > 40) {
                     log("gui1211: reopen client currentScreen=" + (mc.currentScreen == null ? "null" : mc.currentScreen.getClass().getSimpleName()));
@@ -189,19 +209,19 @@ public final class MtnGuiChecks {
                             "the client did not render the GenericContainerScreen again after close+reopen",
                             () -> is);
                     captureScreenshot(mc, "GUI-1211-reopen");
-                    step = 8;
+                    step = 11;
                     ticksInStep = 0;
                 }
                 return -1;
             }
-            case 8: {
+            case 11: {
                 if (ticksInStep > 3 || ticksInStep > 60) {
-                    step = 9;
+                    step = 12;
                     ticksInStep = 0;
                 }
                 return -1;
             }
-            case 9: { // cleanup + done
+            case 12: { // cleanup + done
                 MtnTeChecks.onServer(server, () -> {
                     if (sp != null) sp.closeHandledScreen();
                     return true;
