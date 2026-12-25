@@ -973,4 +973,10 @@ public final class MtnLogicBridge {
     public static int getDispatchSucceeded() { return dispatchSucceeded; }
     public static int getSyncAttempted() { return syncAttempted; }
     public static int getSyncSucceeded() { return syncSucceeded; }
+
+    /** Public accessor for phantomCL (used by MtnProxyBlockEntity for sync). */
+    public static ClassLoader getPhantomCL() { return phantomCL; }
+
+    /** Public accessor for phantomWorldServer (used by MtnProxyBlockEntity for sync). */
+    public static Object getPhantomWorldServer() { return phantomWorldServer; }
 }

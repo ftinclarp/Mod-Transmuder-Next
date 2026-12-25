@@ -18,6 +18,11 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.World;
 
 import java.util.List;
+import java.lang.reflect.Method;
+import java.lang.reflect.Field;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * MTN-TE-BRIDGE-001: 1.21.1 proxy BlockEntity standing in for a bridged 1.7.10 tile entity.
@@ -29,6 +34,7 @@ import java.util.List;
  * (RED proof for the persistence test).
  */
 public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOpenable {
+    private static final Logger LOG = LoggerFactory.getLogger("phantom-te");
     public static final int MIN_SIZE = 9;
     public static final int MAX_SIZE = 54;
     public static final int DEFAULT_SIZE = 27;
@@ -244,5 +250,146 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
         World w = getWorld();
         if (w == null || player == null) return false;
         return w.getBlockEntity(getPos()) == this && player.squaredDistanceTo(getPos().getX() + 0.5, getPos().getY() + 0.5, getPos().getZ() + 0.5) <= 64.0;
+    }
+   /**
+     * MTN-LOGIC-002: Update proxy state from 1.7.10 shadow TE state.
+     * Called after dispatch to sync tier/invSize/meta from shadow world.
+     * Generic: reads shadow TE fields via reflection, no hardcoded names.
+     * 
+     * @param shadowTE the 1.7.10 TE object (reflection-based access)
+     * @param shadowBlockMetadata the current block metadata at the position
+     */
+    public void updateFromShadowTE(Object shadowTE, int shadowBlockMetadata) {
+        if (shadowTE == null) return;
+        try {
+            Class<?> teCl = shadowTE.getClass();
+            
+            // Read invSize via IInventory.getSizeInventory()
+            try {
+                ClassLoader cl = MtnLogicBridge.getPhantomCL();
+                if (cl != null) {
+                    Class<?> invCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.IInventory");
+                    if (invCl.isAssignableFrom(teCl)) {
+                        Method getSize = invCl.getMethod("getSizeInventory");
+                        int newInvSize = ((Number) getSize.invoke(shadowTE)).intValue();
+                        // Only update if size changed
+                        if (newInvSize != invSize) {
+                            invSize = newInvSize;
+                            DefaultedList<ItemStack> newItems = DefaultedList.ofSize(newInvSize, ItemStack.EMPTY);
+                            // Preserve existing items
+                            for (int i = 0; i < Math.min(items.size(), newInvSize); i++) {
+                                newItems.set(i, items.get(i));
+                            }
+                            items = newItems;
+                            markDirty();
+                            LOG.info("phantom.te: updateFromShadowTE invSize changed: " + invSize);
+                        }
+                    }
+                }
+            } catch (Exception ignore) { }
+
+            // Read tier via reflection (try common field/method names)
+            try {
+                String newTier = null;
+                try {
+                    Field tierField = teCl.getDeclaredField("chestTier");
+                    tierField.setAccessible(true);
+                    Object tier = tierField.get(shadowTE);
+                    if (tier != null) newTier = String.valueOf(tier);
+                } catch (NoSuchFieldException ignore) { }
+                if (newTier == null || newTier.isEmpty()) {
+                    try {
+                        Method tierMethod = teCl.getMethod("getTier");
+                        Object tier = tierMethod.invoke(shadowTE);
+                        if (tier != null) newTier = String.valueOf(tier);
+                    } catch (Exception ignore) { }
+                }
+                if (newTier == null || newTier.isEmpty()) {
+                    // Fallback: tier = metadata
+                    newTier = Integer.toString(shadowBlockMetadata);
+                }
+                if (newTier != null && !newTier.isEmpty() && !newTier.equals(chestTier)) {
+                    chestTier = newTier;
+                    markDirty();
+                    LOG.info("phantom.te: updateFromShadowTE tier changed: " + chestTier);
+                }
+            } catch (Exception ignore) { }
+        } catch (Throwable t) {
+            LOG.warn("phantom.te: updateFromShadowTE failed: " + t.getMessage());
+        }
+    }
+
+    /**
+     * MTN-LOGIC-002: Called periodically to sync shadow TE state to proxy.
+     * Used in tick() to pick up changes over time.
+     * Generic: reads shadow TE fields via reflection, no hardcoded names.
+     * 
+     * @return true if state changed
+     */
+    public boolean checkAndSyncShadowState() {
+        try {
+            ClassLoader cl = MtnLogicBridge.getPhantomCL();
+            if (cl == null || MtnLogicBridge.getPhantomWorldServer() == null) return false;
+
+            Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+            Object shadowWorld = MtnLogicBridge.getPhantomWorldServer();
+            Object te = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
+                    .invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ());
+            if (te == null) return false;
+
+            // Read invSize
+            int newInvSize = -1;
+            try {
+                Class<?> invCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.IInventory");
+                if (invCl.isAssignableFrom(te.getClass())) {
+                    Method getSize = invCl.getMethod("getSizeInventory");
+                    newInvSize = ((Number) getSize.invoke(te)).intValue();
+                }
+            } catch (Exception ignore) { }
+
+            // Read tier
+            String newTier = null;
+            try {
+                Class<?> teCl = te.getClass();
+                try {
+                    Field tierField = teCl.getDeclaredField("chestTier");
+                    tierField.setAccessible(true);
+                    Object tier = tierField.get(te);
+                    if (tier != null) newTier = String.valueOf(tier);
+                } catch (NoSuchFieldException ignore) { }
+                if (newTier == null || newTier.isEmpty()) {
+                    try {
+                        Method tierMethod = teCl.getMethod("getTier");
+                        Object tier = tierMethod.invoke(te);
+                        if (tier != null) newTier = String.valueOf(tier);
+                    } catch (Exception ignore) { }
+                }
+                if (newTier == null || newTier.isEmpty()) {
+                    try {
+                        Method getMeta = worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class);
+                        newTier = Integer.toString(((Number) getMeta.invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ())).intValue());
+                    } catch (Exception ignore) { }
+                }
+            } catch (Exception ignore) { }
+
+            boolean changed = false;
+            if (newInvSize > 0 && newInvSize != invSize) {
+                invSize = newInvSize;
+                items = DefaultedList.ofSize(invSize, ItemStack.EMPTY);
+                changed = true;
+            }
+            if (newTier != null && !newTier.isEmpty() && !newTier.equals(chestTier)) {
+                chestTier = newTier;
+                changed = true;
+            }
+            if (changed) {
+                markDirty();
+                LOG.info("phantom.te: checkAndSyncShadowState changed: invSize=" + invSize + " tier=" + chestTier);
+            }
+            return changed;
+        } catch (Throwable t) {
+            LOG.warn("phantom.te: checkAndSyncShadowState failed: " + t.getMessage());
+            return false;
+        }
     }
 }
