@@ -73,6 +73,16 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
         return chestTier;
     }
 
+    /** MTN-RENDER-002: true if the captured 1.7.10 block had bounds spanning >1.0 on any axis
+     *  (indicating a vanilla double chest). Returns false when bounds are unavailable
+     *  (safe single-chest fallback). */
+    public boolean isDoubleChest() {
+        BlockState st = getCachedState();
+        if (st == null || !(st.getBlock() instanceof MtnProxyBlock)) return false;
+        MtnProxyBlock pb = (MtnProxyBlock) st.getBlock();
+        return pb.isDoubleChest();
+    }
+
     public static int clampSize(int size) {
         if (size <= 0) return DEFAULT_SIZE;
         if (size < MIN_SIZE) return MIN_SIZE;

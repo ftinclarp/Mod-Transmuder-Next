@@ -2276,8 +2276,12 @@ public class PhantomBridge implements ModInitializer {
                                 LOG.info("phantom.visual: container title " + te.teId + " <- block name '" + resolvedName + "'");
                             }
                         }
+                        // MTN-RENDER-002: capture 1.7.10 block bounds generically (no per-block
+                        // constants) so the 1.21.1 proxy hitbox/outline matches the real block.
+                        float[] bounds = captureBlockBounds(cl, obj);
                         Object[] facts = new Object[]{ true, sModid, sShort, id, full, unloc, hardness, resistance, light,
-                                material, te.hasTE, te.teClass, te.teId, te.invSize, resolvedName, icon, te.chestTier };
+                                material, te.hasTE, te.teClass, te.teId, te.invSize, resolvedName, icon, te.chestTier,
+                                bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5] };
                         synchronized (phantomRegistryFacts) { phantomRegistryFacts.add(facts); }
                         synchronized (seenBlockRegistryNames) { seenBlockRegistryNames.add(dedupeKey); }
                         LOG.info("phantom.registry: block " + sModid + ":" + sShort + " id=" + id
@@ -2319,6 +2323,69 @@ public class PhantomBridge implements ModInitializer {
         /** MTN-RENDER-001: chest texture tier derived from the 1.7.10 TE's model texture
          *  (IronChestType.getModelTexture() -> "ironchest.png" -> "iron"), empty when not a chest. */
         String chestTier = "";
+    }
+
+    /** MTN-RENDER-002: capture a 1.7.10 block's bounding box generically via reflection.
+     *  Reads {@code getBlockBoundsMinX/MaxX/MinY/MaxY/MinZ/MaxZ} (1/16-scale floats)
+     *  and falls back to the full cube {0,1,0,1,0,1} when unavailable. Never throws.
+     *  Raw max values are preserved so double-chest detection (max > 1.0) works. */
+    private static float[] captureBlockBounds(ClassLoader cl, Object block) {
+        float[] out = { 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f };
+        try {
+            Class<?> blockCl = block.getClass();
+            Object[] vals = new Object[6];
+            boolean ok = true;
+            for (int i = 0; i < 6; i++) {
+                String mn = switch (i) {
+                    case 0 -> "getBlockBoundsMinX";
+                    case 1 -> "getBlockBoundsMaxX";
+                    case 2 -> "getBlockBoundsMinY";
+                    case 3 -> "getBlockBoundsMaxY";
+                    case 4 -> "getBlockBoundsMinZ";
+                    default -> "getBlockBoundsMaxZ";
+                };
+                try {
+                    vals[i] = blockCl.getMethod(mn).invoke(block);
+                } catch (NoSuchMethodException ignore) {
+                    // Try the bounding-box-pool variants as a generic fallback.
+                    Object bb = null;
+                    try {
+                        bb = blockCl.getMethod("getSelectedBoundingBoxFromPool").invoke(block);
+                    } catch (Throwable ignore2) {
+                        try { bb = blockCl.getMethod("getCollisionBoundingBoxFromPool").invoke(block); }
+                        catch (Throwable ignore3) { }
+                    }
+                    if (bb != null) {
+                        switch (i) {
+                            case 0 -> vals[i] = bb.getClass().getMethod("minX").invoke(bb);
+                            case 1 -> vals[i] = bb.getClass().getMethod("maxX").invoke(bb);
+                            case 2 -> vals[i] = bb.getClass().getMethod("minY").invoke(bb);
+                            case 3 -> vals[i] = bb.getClass().getMethod("maxY").invoke(bb);
+                            case 4 -> vals[i] = bb.getClass().getMethod("minZ").invoke(bb);
+                            default -> vals[i] = bb.getClass().getMethod("maxZ").invoke(bb);
+                        }
+                    } else {
+                        ok = false;
+                    }
+                }
+            }
+            if (ok) {
+                for (int i = 0; i < 6; i++) {
+                    if (vals[i] instanceof Number) out[i] = ((Number) vals[i]).floatValue();
+                }
+                // Clamp min to [0,1] and ensure min<=max; do NOT clamp max so
+                // double-chest detection (max > 1.0) stays intact.
+                for (int i = 0; i < 3; i++) {
+                    int lo = i * 2, hi = i * 2 + 1;
+                    float a = out[lo], b = out[hi];
+                    if (a < 0.0f) a = 0.0f;
+                    if (a > 1.0f) a = 1.0f;
+                    if (b < a) { float t = a; a = b; b = t; }
+                    out[lo] = a; out[hi] = b;
+                }
+            }
+        } catch (Throwable ignore) { }
+        return out;
     }
 
     /** MTN-TE-BRIDGE-001 (A): probe whether a captured 1.7.10 block has a TileEntity and, if so,
@@ -2727,7 +2794,16 @@ public class PhantomBridge implements ModInitializer {
                             String teSrc = String.valueOf(facts[12]) + "|" + String.valueOf(facts[11]);
                             // MTN-RENDER-001: chest texture tier (facts[16]) -> proxy block -> BE -> BER.
                             String chestTier = facts.length >= 17 && facts[16] != null ? String.valueOf(facts[16]) : "";
-                            proxy = new MtnProxyBlock(bs, invSize, teSrc, chestTier);
+                            // MTN-RENDER-002: captured 1.7.10 block bounds (facts[17..22]) -> proxy
+                            // block hitbox/outline, generic (no per-block constants).
+                            float[] bounds = new float[]{ 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f };
+                            if (facts.length >= 23) {
+                                for (int i = 0; i < 6; i++) {
+                                    Object v = facts[17 + i];
+                                    if (v instanceof Number) bounds[i] = ((Number) v).floatValue();
+                                }
+                            }
+                            proxy = new MtnProxyBlock(bs, invSize, teSrc, chestTier, bounds);
                             teProxyBlocks.add(proxy);
                             LOG.info("phantom.te: proxy block " + pid + " is MtnProxyBlock invSize="
                                     + ((MtnProxyBlock) proxy).getInvSize() + " teSource=" + teSrc

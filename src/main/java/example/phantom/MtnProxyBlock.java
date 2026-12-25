@@ -5,6 +5,7 @@ import net.minecraft.block.Block;
 import net.minecraft.block.BlockEntityProvider;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.HorizontalFacingBlock;
+import net.minecraft.block.ShapeContext;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.block.entity.BlockEntityTicker;
 import net.minecraft.block.entity.BlockEntityType;
@@ -23,8 +24,10 @@ import net.minecraft.text.Text;
 import net.minecraft.util.ActionResult;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.world.World;
-import org.slf4j.Logger;
+import net.minecraft.util.shape.VoxelShape;
+import net.minecraft.util.shape.VoxelShapes;
+import net.minecraft.world.BlockView;
+import net.minecraft.world.World;import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
@@ -41,19 +44,41 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
     /** MTN-RENDER-001: horizontal facing property, used by the BER and blockstate variants. */
     public static final DirectionProperty FACING = HorizontalFacingBlock.FACING;
 
+    /** MTN-RENDER-002: RED-proof hook - forces captured bounds to full cube so hitbox checks fail. */
+    public static final String BREAK_BOUNDS = "phantom.breakChestBounds";
+    /** MTN-RENDER-002: RED-proof hook - forces renderer to use single chest model regardless
+     *  of captured bounds (for the "double-chest selection" RED proof). */
+    public static final String BREAK_DOUBLE = "phantom.breakChestDouble";
+
     private final int invSize;
     private final String teSource;
     private final String chestTier;
+    /** MTN-RENDER-002: captured 1.7.10 block bounds {minX,maxX,minY,maxY,minZ,maxZ} (1/16-scale,
+     *  max may exceed 1.0 for vanilla double chests). Full cube when capture unavailable. */
+    private final float[] bounds;
+    /** MTN-RENDER-002: derived from captured bounds — true if any dimension exceeds 1.0 (e.g.
+     *  vanilla double chest is ~2-wide). Always false when capture is unavailable (safe fallback). */
+    private final boolean isDoubleChest;
 
     public MtnProxyBlock(AbstractBlock.Settings settings, int invSize, String teSource) {
-        this(settings, invSize, teSource, "");
+        this(settings, invSize, teSource, "", new float[]{ 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f });
     }
 
     public MtnProxyBlock(AbstractBlock.Settings settings, int invSize, String teSource, String chestTier) {
+        this(settings, invSize, teSource, chestTier, new float[]{ 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f });
+    }
+
+    public MtnProxyBlock(AbstractBlock.Settings settings, int invSize, String teSource, String chestTier, float[] bounds) {
         super(settings);
         this.invSize = MtnProxyBlockEntity.clampSize(invSize);
         this.teSource = teSource == null ? "" : teSource;
         this.chestTier = chestTier == null ? "" : chestTier;
+        this.bounds = bounds == null ? new float[]{ 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f } : bounds.clone();
+        // MTN-RENDER-002: derive double-chest flag from raw captured bounds (no invSize heuristic).
+        // If any axis max > 1.0 (after clamping min), the original 1.7.10 block spanned >1 unit.
+        this.isDoubleChest = !Boolean.parseBoolean(System.getProperty(BREAK_DOUBLE, "false"))
+                && bounds != null && bounds.length >= 6
+                && (bounds[1] > 1.0f || bounds[3] > 1.0f || bounds[5] > 1.0f);
         setDefaultState(this.stateManager.getDefaultState().with(FACING, net.minecraft.util.math.Direction.NORTH));
     }
 
@@ -74,6 +99,35 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
 
     public int getInvSize() {
         return invSize;
+    }
+
+    /** MTN-RENDER-002: true if captured 1.7.10 bounds span >1.0 on any axis (vanilla double chest). */
+    public boolean isDoubleChest() {
+        return isDoubleChest;
+    }
+
+    /** MTN-RENDER-002: captured 1.7.10 block bounds (copy), full cube when capture unavailable. */
+    public float[] getBounds() {
+        if (Boolean.parseBoolean(System.getProperty(BREAK_BOUNDS, "false"))) {
+            return new float[]{ 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f };
+        }
+        return bounds.clone();
+    }
+
+    /** MTN-RENDER-002: outline + collision shape from captured 1.7.10 bounds (generic, full-cube
+     *  fallback). No per-mod/per-block constants. */
+    @Override
+    protected VoxelShape getOutlineShape(BlockState state, BlockView world, BlockPos pos, ShapeContext context) {
+        return shapeFromBounds(bounds);
+    }
+
+    @Override
+    protected VoxelShape getCollisionShape(BlockState state, BlockView world, BlockPos pos, ShapeContext context) {
+        return shapeFromBounds(bounds);
+    }
+
+    private static VoxelShape shapeFromBounds(float[] b) {
+        return VoxelShapes.cuboid(b[0], b[2], b[4], b[1], b[3], b[5]);
     }
 
     public String getTeSource() {

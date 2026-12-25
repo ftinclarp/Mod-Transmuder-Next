@@ -2,9 +2,11 @@ package example.phantom;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.minecraft.block.AbstractBlock;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.MapColor;
+import net.minecraft.block.ShapeContext;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.TitleScreen;
 import net.minecraft.client.util.math.MatrixStack;
@@ -18,6 +20,7 @@ import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.Hand;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.shape.VoxelShape;
 import net.minecraft.world.Heightmap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -457,6 +460,7 @@ public final class PhantomSelftest implements ClientModInitializer {
     private static final class SpyVC implements net.minecraft.client.render.VertexConsumer {
         final List<float[]> positions = new ArrayList<>();
         net.minecraft.client.render.RenderLayer layer;
+        int light = -1;
         // The vanilla ModelPart path calls the full vertex(...) default, which delegates to vertex(float,float,float).
         @Override public net.minecraft.client.render.VertexConsumer vertex(float x, float y, float z) {
             positions.add(new float[]{x, y, z});
@@ -465,7 +469,7 @@ public final class PhantomSelftest implements ClientModInitializer {
         @Override public net.minecraft.client.render.VertexConsumer color(int r, int g, int b, int a) { return this; }
         @Override public net.minecraft.client.render.VertexConsumer texture(float u, float v) { return this; }
         @Override public net.minecraft.client.render.VertexConsumer overlay(int u, int v) { return this; }
-        @Override public net.minecraft.client.render.VertexConsumer light(int u, int v) { return this; }
+        @Override public net.minecraft.client.render.VertexConsumer light(int u, int v) { this.light = u; return this; }
         @Override public net.minecraft.client.render.VertexConsumer normal(float x, float y, float z) { return this; }
     }
 
@@ -687,6 +691,129 @@ public final class PhantomSelftest implements ClientModInitializer {
                         LOG.error("phantom.selftest: BER lid render threw " + t);
                         return false;
                     }
+                });
+        checkE("render.chest_hitbox_bounds", "the proxy block outline shape does not match the captured "
+                        + "1.7.10 bounds (full-cube fallback only when capture missing) "
+                        + "(-Dphantom.breakChestBounds=true RED proof)",
+                () -> {
+                    // Build a proxy block with deliberately non-full-cube captured bounds.
+                    MtnProxyBlock test = new MtnProxyBlock(
+                            AbstractBlock.Settings.create(), 27, "", "",
+                            new float[]{ 0.25f, 0.75f, 0.0f, 1.0f, 0.0f, 1.0f });
+                    float[] b = test.getBounds();
+                    if (b[0] != 0.25f || b[1] != 0.75f || b[2] != 0.0f || b[3] != 1.0f
+                            || b[4] != 0.0f || b[5] != 1.0f) {
+                        LOG.error("phantom.selftest: captured bounds not applied: "
+                                + java.util.Arrays.toString(b));
+                        return false;
+                    }
+                    // The outline shape must match the captured bounds, not be a full cube.
+                    VoxelShape shape = test.getOutlineShape(null, null, new BlockPos(0, 0, 0),
+                            ShapeContext.absent());
+                    net.minecraft.util.math.Box box = shape.getBoundingBox();
+                    if (box.minX < 0.24f || box.maxX > 0.76f || box.minY < -0.01f
+                            || box.maxY > 1.01f || box.minZ < -0.01f || box.maxZ > 1.01f) {
+                        LOG.error("phantom.selftest: outline shape bounds "
+                                + box.minX + "," + box.maxX + "," + box.minY + "," + box.maxY
+                                + "," + box.minZ + "," + box.maxZ
+                                + " do not match captured bounds");
+                        return false;
+                    }
+                    LOG.info("phantom.selftest: proxy hitbox from captured bounds "
+                            + java.util.Arrays.toString(b) + " OK");
+                    return true;
+                });
+        checkE("render.chest_lighting", "the BER uses real lightmap coordinates (not flat dark) "
+                        + "(-Dphantom.breakChestLight=true RED proof)",
+                () -> {
+                    if (chest == null) return false;
+                    MtnProxyBlockEntity be = renderTestBe(chest, net.minecraft.util.math.Direction.NORTH);
+                    try {
+                        SpyVC spy = new SpyVC();
+                        new MtnChestRenderer().render(be, 0.0f, new MatrixStack(),
+                                spyProvider(spy), 0xF000F0, 0);
+                        if (spy.light == 0) {
+                            LOG.error("phantom.selftest: BER used lightmap=0 (flat dark)");
+                            return false;
+                        }
+                        LOG.info("phantom.selftest: BER lightmap=0x" + Integer.toHexString(spy.light)
+                                + " (non-zero, lit in-world)");
+                        return true;
+                    } catch (Throwable t) {
+                        LOG.error("phantom.selftest: BER lighting render threw " + t);
+                        return false;
+                    }
+                });
+        // MTN-RENDER-002 RED proofs: force-break then restore
+        checkE("render.chest_bounds_red", "the RED proof (-Dphantom.breakChestBounds=true) did not force full-cube hitbox",
+                () -> {
+                    MtnProxyBlock test = new MtnProxyBlock(
+                            AbstractBlock.Settings.create(), 27, "", "",
+                            new float[]{ 0.25f, 0.75f, 0.0f, 1.0f, 0.0f, 1.0f });
+                    // RED proof: force bounds to full cube -> outline must become full cube
+                    String old = System.getProperty("phantom.breakChestBounds");
+                    try {
+                        System.setProperty("phantom.breakChestBounds", "true");
+                        float[] b = test.getBounds();
+                        if (b[0] != 0.0f || b[1] != 1.0f || b[2] != 0.0f || b[3] != 1.0f
+                                || b[4] != 0.0f || b[5] != 1.0f) {
+                            LOG.error("phantom.selftest: RED proof bounds not forced to full cube: " + java.util.Arrays.toString(b));
+                            return false;
+                        }
+                        VoxelShape shape = test.getOutlineShape(null, null, new BlockPos(0, 0, 0), ShapeContext.absent());
+                        net.minecraft.util.math.Box box = shape.getBoundingBox();
+                        boolean ok = box.minX <= -0.01 && box.maxX >= 1.01 && box.minY <= -0.01
+                                && box.maxY >= 1.01 && box.minZ <= -0.01 && box.maxZ >= 1.01;
+                        if (!ok) {
+                            LOG.error("phantom.selftest: RED proof outline is not full cube: " + box);
+                            return false;
+                        }
+                        LOG.info("phantom.selftest: RED proof bounds forced to full cube PASS");
+                    } finally {
+                        if (old == null) System.clearProperty("phantom.breakChestBounds");
+                        else System.setProperty("phantom.breakChestBounds", old);
+                    }
+                    return true;
+                });
+        checkE("render.chest_lighting_red", "the RED proof (-Dphantom.breakChestLight=true) did not force lightmap=0",
+                () -> {
+                    if (chest == null) return false;
+                    MtnProxyBlockEntity be = renderTestBe(chest, net.minecraft.util.math.Direction.NORTH);
+                    String old = System.getProperty("phantom.breakChestLight");
+                    try {
+                        System.setProperty("phantom.breakChestLight", "true");
+                        SpyVC spy = new SpyVC();
+                        new MtnChestRenderer().render(be, 0.0f, new MatrixStack(),
+                                spyProvider(spy), 0xF000F0, 0);
+                        if (spy.light != 0) {
+                            LOG.error("phantom.selftest: RED proof lightmap not forced to 0: 0x" + Integer.toHexString(spy.light));
+                            return false;
+                        }
+                        LOG.info("phantom.selftest: RED proof lightmap=0 PASS");
+                    } finally {
+                        if (old == null) System.clearProperty("phantom.breakChestLight");
+                        else System.setProperty("phantom.breakChestLight", old);
+                    }
+                    return true;
+                });
+        checkE("render.chest_double_model_red", "the RED proof (-Dphantom.breakChestDouble=true) did not force single model",
+                () -> {
+                    MtnProxyBlock test = new MtnProxyBlock(
+                            AbstractBlock.Settings.create(), 27, "", "",
+                            new float[]{ 0.0f, 2.0f, 0.0f, 1.0f, 0.0f, 1.0f });
+                    String old = System.getProperty("phantom.breakChestDouble");
+                    try {
+                        System.setProperty("phantom.breakChestDouble", "true");
+                        if (test.isDoubleChest()) {
+                            LOG.error("phantom.selftest: RED proof isDoubleChest() not forced to false");
+                            return false;
+                        }
+                        LOG.info("phantom.selftest: RED proof double-model forced to single PASS");
+                    } finally {
+                        if (old == null) System.clearProperty("phantom.breakChestDouble");
+                        else System.setProperty("phantom.breakChestDouble", old);
+                    }
+                    return true;
                 });
     }
 
