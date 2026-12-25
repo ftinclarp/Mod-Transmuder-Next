@@ -1251,7 +1251,7 @@ public final class MtnLogicBridge {
 
     /** Check if TE state sync is enabled (respecting {@code -Dphantom.breakTeStateSync=true}). */
     public static boolean isStateSyncEnabled() {
-        return Boolean.parseBoolean(System.getProperty("phantom.breakTeStateSync", "false"));
+        return System.getProperty("phantom.breakTeStateSync") == null || System.getProperty("phantom.breakTeStateSync").equals("false");
     }
 
     /** Get audit counters (for selftest assertions). */
