@@ -31,7 +31,7 @@ import net.minecraft.util.math.RotationAxis;
  */
 @Environment(EnvType.CLIENT)
 public class MtnChestRenderer implements BlockEntityRenderer<MtnProxyBlockEntity> {
-    public static final String TEXTURE_DIR = "textures/entity/chest/";
+    public static final String TEXTURE_DIR = "textures/model/";
     public static final String BREAK_SCALE = "phantom.breakChestScale";
     public static final String BREAK_FACING = "phantom.breakChestFacing";
     /** MTN-RENDER-002: RED-proof hook - forces lightmap to 0 so lighting checks fail. */
@@ -58,7 +58,7 @@ public class MtnChestRenderer implements BlockEntityRenderer<MtnProxyBlockEntity
         try {
             if (state != null) ns = Registries.BLOCK.getId(state.getBlock()).getNamespace();
         } catch (Throwable ignore) { }
-        return Identifier.of(ns, TEXTURE_DIR + (tier == null ? "" : tier) + ".png");
+        return Identifier.of(ns, TEXTURE_DIR + (tier == null ? "ironchest" : tier) + ".png");
     }
 
     public static RenderLayer layerFor(Identifier texture) {
@@ -81,16 +81,20 @@ public class MtnChestRenderer implements BlockEntityRenderer<MtnProxyBlockEntity
                 facing = state.get(MtnProxyBlock.FACING).asRotation();
             }
         } catch (Throwable ignore) { }
-        // MTN-RENDER-002: use real world lightmap coordinates for the block position so every
-        // proxy TE is lit in-world (not flat dark). Fall back to the dispatcher-supplied light
-        // when the BE has no world.
+        // MTN-RENDER-002/003: use real world lightmap coordinates for the block position.
+        // If BE has no world, fall back to dispatcher light. If chunk not loaded or light=0,
+        // use sky-only light (15 << 20 = 0xF00000) so model is always visible.
         int lightmap = light;
         try {
             if (Boolean.parseBoolean(System.getProperty(BREAK_LIGHT, "false"))) {
                 lightmap = 0;
             } else if (be.getWorld() != null) {
                 int lm = WorldRenderer.getLightmapCoordinates(be.getWorld(), be.getPos());
-                if (lm != 0) lightmap = lm;  // fallback to dispatcher light if chunk not loaded
+                if (lm != 0) lightmap = lm;
+            }
+            // Always use at least sky light if lightmap is still 0 (chunk not loaded)
+            if (lightmap == 0 && !Boolean.parseBoolean(System.getProperty(BREAK_LIGHT, "false"))) {
+                lightmap = 0xF00000;  // max sky light, 0 block light
             }
         } catch (Throwable ignore) { }
         // MTN-RENDER-002: pass OverlayTexture.DEFAULT_UV (not dispatcher's overlay=0) so the

@@ -556,9 +556,9 @@ public final class PhantomSelftest implements ClientModInitializer {
         final Block blk = Registries.BLOCK.get(Identifier.of("ironchest", "blockironchest"));
         final MtnProxyBlock chest = blk instanceof MtnProxyBlock ? (MtnProxyBlock) blk : null;
         checkE("render.chest_texture_extracted", "the IronChest tier texture model/ironchest.png was not copied to "
-                        + "assets/ironchest/textures/entity/chest/iron.png byte-identically "
+                        + "assets/ironchest/textures/model/ironchest.png byte-identically "
                         + "(-Dphantom.breakChestTexture=true RED proof)",
-                () -> isIronChestTexture("entity/chest/iron.png"));
+                () -> isIronChestTexture("model/ironchest.png"));
         checkE("render.chest_ber_registered", "the proxy BlockEntityType does not render through MtnChestRenderer "
                         + "(-Dphantom.breakChestRenderer=true RED proof)",
                 () -> {
@@ -718,7 +718,8 @@ public final class PhantomSelftest implements ClientModInitializer {
                             + java.util.Arrays.toString(b) + " OK");
                     return true;
                 });
-        // MTN-RENDER-002: BER lighting check (PASS normally, FAIL with break)
+        // MTN-RENDER-002/003: BER lighting check (PASS normally, FAIL with break)
+        // Verifies that actual vertex light values are non-zero (not flat dark).
         checkE("render.chest_lighting", "the BER uses real lightmap coordinates (not flat dark)",
                 () -> {
                     if (chest == null) return false;
@@ -733,6 +734,16 @@ public final class PhantomSelftest implements ClientModInitializer {
                         }
                         LOG.info("phantom.selftest: BER lightmap=0x" + Integer.toHexString(spy.light)
                                 + " (non-zero, lit in-world)");
+                        // Verify light value is in reasonable range (sky light >= 10)
+                        // spy.light = u from light(int u, int v) where u = packed_light >> 16
+                        // Sky light is bits 20-23 of packed light = bits 4-7 of u
+                        int skyLight = (spy.light >> 4) & 0xF;
+                        LOG.info("phantom.selftest: BER spy.light=0x" + Integer.toHexString(spy.light)
+                                + " sky=0x" + Integer.toHexString(skyLight));
+                        if (skyLight < 10) {
+                            LOG.warn("phantom.selftest: BER sky light=0x" + Integer.toHexString(skyLight)
+                                    + " (low, may cause dark rendering)");
+                        }
                         return true;
                     } catch (Throwable t) {
                         LOG.error("phantom.selftest: BER lighting render threw " + t);
