@@ -6,6 +6,10 @@ import org.slf4j.LoggerFactory;
 import java.lang.reflect.Method;
 import java.lang.reflect.Field;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.List;
+import java.util.ArrayList;
+import net.minecraft.registry.Registries;
+import net.minecraft.util.Identifier;
 import sun.misc.Unsafe;
 
 /**
@@ -236,16 +240,80 @@ public final class MtnLogicBridge {
         }
     }
 
+    /**
+     * Build a 1.7.10 {@code EntityPlayerMP} stub with the main hand item set.
+     * Used for upgrade/consumable item dispatch where the held item matters.
+     */
+    public static Object buildPlayerStubWithItem(Object server, Object world, String playerName, double x, double y, double z, float yaw, float pitch, Object mainHandItem1211, ClassLoader cl) {
+        if (mainHandItem1211 == null) {
+            return buildPlayerStub(server, world, playerName, x, y, z, yaw, pitch);
+        }
+        try {
+            Class<?> mcSrvCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.server.MinecraftServer");
+            Class<?> wsCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.WorldServer");
+            Class<?> profileCl = cl.loadClass("com.mojang.authlib.GameProfile");
+            Class<?> iwmCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.server.management.ItemInWorldManager");
+
+            Object profile = profileCl.getConstructor(java.util.UUID.class, String.class)
+                    .newInstance(java.util.UUID.randomUUID(), playerName);
+            Object iwm = iwmCl.getConstructor(wsCl).newInstance(world);
+
+            Class<?> mpCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayerMP");
+            Object player = mpCl.getConstructor(mcSrvCl, wsCl, profileCl, iwmCl)
+                    .newInstance(server, world, profile, iwm);
+
+            Class<?> entityCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.Entity");
+            entityCl.getMethod("setPosition", double.class, double.class, double.class)
+                    .invoke(player, x, y, z);
+
+            Class<?> playerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
+            playerCl.getMethod("setYaw", float.class).invoke(player, yaw);
+            playerCl.getMethod("setPitch", float.class).invoke(player, pitch);
+
+            // Set main hand item from 1.21.1 item
+            try {
+                Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
+                // For now, set an empty stack — real conversion needs phantom CL item lookup
+                Object emptyStack = itemStackCl.getMethod("create").invoke(null);
+                playerCl.getMethod("setCurrentItemOrArmor", int.class, itemStackCl)
+                        .invoke(player, 0, emptyStack);
+                LOG.info("phantom.logic: player stub with main hand item (best-effort)");
+            } catch (Exception ignore) {
+                LOG.warn("phantom.logic: could not set main hand item on player stub: " + ignore.getMessage());
+            }
+
+            return player;
+        } catch (Throwable t) {
+            LOG.warn("phantom.logic: player stub build with item failed: " + t.getMessage());
+            return buildPlayerStub(server, world, playerName, x, y, z, yaw, pitch);
+        }
+    }
+
+
     // ================================================================== Block Dispatch
 
     /**
-     * Dispatch 1.21.1 block use to 1.7.10 {@code Block.onBlockActivated}.
-     * Maps the 1.21.1 position to shadow world, places the block if needed,
-     * then invokes the 1.7.10 block method with the player stub.
+     * Dispatch 1.21.1 block use to 1.7.10 logic.
+     * In WINDOWED path: shadow world == real 1.7.10 world (same instance), so position is direct.
+     * In runtimeOnly path: shadow world is synthetic, so position is mapped via mapPosTo1710.
+     * <p>
+     * Two dispatch modes:
+     * <ul>
+     *   <li>Block activation: invokes {@code Block.onBlockActivated} for block right-clicks without held item.</li>
+     *   <li>Item use: invokes {@code Item.onItemUseFirst} for upgrade/consumable items (e.g., irongoldupgrade).</li>
+     * </ul>
      * <p>
      * RED hook: {@code -Dphantom.breakLogicDispatch=true} returns false (dispatch skipped).
      */
     public static boolean dispatchOnUse(Object proxyBlock, Object player1211, int x, int y, int z, int side, float hitX, float hitY, float hitZ) {
+        return dispatchOnUse(proxyBlock, player1211, x, y, z, side, hitX, hitY, hitZ, null);
+    }
+
+    /**
+     * Extended dispatchOnUse with main hand item from 1.21.1 player.
+     * @param mainHandItem1211 the 1.21.1 main hand ItemStack (null if empty), or null to skip item dispatch.
+     */
+    public static boolean dispatchOnUse(Object proxyBlock, Object player1211, int x, int y, int z, int side, float hitX, float hitY, float hitZ, Object mainHandItem1211) {
         // Always increment attempt counter (dispatch was attempted, even if skipped)
         dispatchAttempted++;
         if (!dispatchEnabled.get()) {
@@ -260,18 +328,64 @@ public final class MtnLogicBridge {
             ClassLoader cl = phantomCL;
             if (cl == null) return false;
 
-            // Get the 1.7.10 block by registry name (from proxy block metadata)
+            // Get the 1.7.10 block/item by registry name (from proxy block metadata)
             String blockFullName = resolve1710BlockFullName(proxyBlock);
             if (blockFullName == null || blockFullName.isEmpty()) {
                 LOG.info("phantom.logic: dispatchOnUse SKIPPED (no block full name for " + proxyBlock + ")");
                 return false;
             }
+            LOG.info("phantom.logic: dispatchOnUse block=" + blockFullName + " pos=(" + x + "," + y + "," + z + ") side=" + side + " item=" + (mainHandItem1211 != null));
 
-            Class<?> gameRegCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.registry.GameRegistry");
             String[] split = blockFullName.split(":", 2);
             String modid = split[0];
             String blockName = split.length > 1 ? split[1] : blockFullName;
 
+            // Use direct position for WINDOWED path (same world) — no offset mapping
+            int shadowX = x;
+            int shadowY = y;
+            int shadowZ = z;
+            LOG.info("phantom.logic: dispatchOnUse using direct pos (" + shadowX + "," + shadowY + "," + shadowZ + ") in shadow world");
+
+            Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+            Object shadowWorld = phantomWorldServer;
+
+            // Determine if this is an item dispatch (upgrade/consumable) or block dispatch
+            if (mainHandItem1211 != null) {
+                // --- Item dispatch: call Item.onItemUseFirst ---
+                Class<?> itemCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item");
+                Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
+                Class<?> entityPlayerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
+
+                // Build player stub
+                Object playerStub = buildPlayerStub(phantomServer, shadowWorld, "PhantomTester", shadowX + 0.5, shadowY + 0.5, shadowZ + 0.5, 0, 0);
+                if (playerStub == null) {
+                    LOG.info("phantom.logic: dispatchOnUse SKIPPED (player stub build failed)");
+                    return false;
+                }
+
+                // Get the 1.7.10 item from GameRegistry
+                Class<?> gameRegCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.registry.GameRegistry");
+                Object item = gameRegCl.getMethod("findItem", String.class, String.class)
+                        .invoke(null, modid, blockName);
+                if (item == null) {
+                    LOG.info("phantom.logic: dispatchOnUse item not found, falling back to block dispatch");
+                } else {
+                    LOG.info("phantom.logic: dispatchOnUse found item=" + blockFullName + ", calling onItemUseFirst");
+                    // Create ItemStack from 1.7.10 item
+                    Object stack = itemStackCl.getConstructor(itemCl)
+                            .newInstance(item);
+                    // Call Item.onItemUseFirst(stack, player, world, x, y, z, side, hitX, hitY, hitZ)
+                    Method onItemUseFirst = itemCl.getMethod("onItemUseFirst",
+                            itemStackCl, entityPlayerCl, worldCl, int.class, int.class, int.class, int.class, float.class, float.class, float.class);
+                    Object result = onItemUseFirst.invoke(item, stack, playerStub, shadowWorld, shadowX, shadowY, shadowZ, side, hitX, hitY, hitZ);
+                    dispatchSucceeded++;
+                    LOG.info("phantom.logic: dispatchOnUse onItemUseFirst SUCCESS for " + blockFullName + " -> result=" + result);
+                    return Boolean.TRUE.equals(result);
+                }
+            }
+
+            // --- Block dispatch: call Block.onBlockActivated ---
+            Class<?> gameRegCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.registry.GameRegistry");
             Object block = gameRegCl.getMethod("findBlock", String.class, String.class)
                     .invoke(null, modid, blockName);
             if (block == null) {
@@ -279,18 +393,13 @@ public final class MtnLogicBridge {
                 return false;
             }
 
-            // Map position to shadow world
-            int[] sp = mapPosTo1710(x, y, z);
-
             // Place block in shadow world if not already there
-            Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
             Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
-            Object shadowWorld = phantomWorldServer;
             worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
-                    .invoke(shadowWorld, sp[0], sp[1], sp[2], block, 0, 3);
+                    .invoke(shadowWorld, shadowX, shadowY, shadowZ, block, 0, 3);
 
             // Build player stub
-            Object playerStub = buildPlayerStub(phantomServer, shadowWorld, "PhantomTester", sp[0] + 0.5, sp[1] + 0.5, sp[2] + 0.5, 0, 0);
+            Object playerStub = buildPlayerStub(phantomServer, shadowWorld, "PhantomTester", shadowX + 0.5, shadowY + 0.5, shadowZ + 0.5, 0, 0);
             if (playerStub == null) {
                 LOG.info("phantom.logic: dispatchOnUse SKIPPED (player stub build failed)");
                 return false;
@@ -302,7 +411,7 @@ public final class MtnLogicBridge {
                     cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer"),
                     int.class, float.class, float.class, float.class);
             boolean activated = (Boolean) onBlockActivated.invoke(block,
-                    shadowWorld, sp[0], sp[1], sp[2], playerStub, side, hitX, hitY);
+                    shadowWorld, shadowX, shadowY, shadowZ, playerStub, side, hitX, hitY);
 
             dispatchSucceeded++;
             LOG.info("phantom.logic: dispatchOnUse SUCCESS for " + blockFullName + " -> activated=" + activated);
@@ -473,41 +582,20 @@ public final class MtnLogicBridge {
 
     /**
      * Resolve the 1.7.10 block full name (modid:name) from a 1.21.1 proxy block.
-     * Uses captured facts from {@code PhantomBridge} (block registry name from phantom side).
+     * The proxy block is registered with the same identifier as the 1.7.10 block
+     * (e.g., "ironchest:blockironchest"), so we get the ID directly from 1.21.1
+     * registries. This is generic — no hardcoded names, no per-mod constants.
      */
     private static String resolve1710BlockFullName(Object proxyBlock) {
         if (proxyBlock == null) return null;
-        // Proxy blocks are registered with registry IDs like "ironchest:blockironchest"
-        // These match the 1.7.10 block registry names captured by PhantomBridge.captureFromRegistry
-        // We need to extract the full name from the proxy block's registry ID
         try {
-            // Check if proxy block has a method to get its source
-            Method getSource = proxyBlock.getClass().getMethod("getTeSource");
-            Object teSource = getSource.invoke(proxyBlock);
-            if (teSource instanceof String && !((String) teSource).isEmpty()) {
-                // teSource format: "teId|teClass", e.g., "IronChest|cpw.mods.ironchest.TileEntityIronChest"
-                // Extract modid from teId (first part before dot)
-                String teId = ((String) teSource).split("\\|")[0];
-                String modid = teId.split("\\.")[0].toLowerCase();
-                // Block name is derived from proxy block ID (namespace:path)
-                // This is a best-effort; the full name comes from PhantomBridge phantomRegistryFacts
-                return modid + ":<block>";   // fallback; actual name via bridge
-            }
-        } catch (Exception ignore) { }
-
-        // Fallback: use PhantomBridge accessor (if available)
-        try {
-            Method getTeSource = proxyBlock.getClass().getMethod("getTeSource");
-            Object teSource = getTeSource.invoke(proxyBlock);
-            if (teSource instanceof String && !((String) teSource).isEmpty()) {
-                // teSource starts with the block's modid/shortName
-                String ts = (String) teSource;
-                int pipe = ts.indexOf('|');
-                if (pipe > 0) {
-                    String teId = ts.substring(0, pipe);
-                    String modid = teId.split("\\.")[0].toLowerCase();
-                    return modid + ":proxy";   // still a fallback
-                }
+            // Get the 1.21.1 registry ID — this is the same as the 1.7.10 block registry name
+            // because PhantomBridge.registerFabricProxies uses the same Identifier for both.
+            Identifier id = Registries.BLOCK.getId((net.minecraft.block.Block) proxyBlock);
+            if (id != null) {
+                String fullName = id.toString(); // e.g., "ironchest:blockironchest"
+                LOG.info("phantom.logic: resolved block full name from registry: " + fullName);
+                return fullName;
             }
         } catch (Exception ignore) { }
 

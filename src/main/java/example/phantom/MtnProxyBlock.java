@@ -10,6 +10,8 @@ import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.block.entity.BlockEntityTicker;
 import net.minecraft.block.entity.BlockEntityType;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
 import net.minecraft.item.ItemPlacementContext;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.inventory.Inventory;
@@ -170,7 +172,9 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
                 float hitY = (float) hit.getPos().y - pos.getY();
                 float hitZ = (float) hit.getPos().z - pos.getZ();
                 int side = hit.getSide().ordinal();
-                MtnLogicBridge.dispatchOnUse(this, player, pos.getX(), pos.getY(), pos.getZ(), side, hitX, hitY, hitZ);
+                // Extract main hand item (for upgrade items like irongoldupgrade)
+                ItemStack mainHand = ((PlayerEntity) player).getMainHandStack();
+                MtnLogicBridge.dispatchOnUse(this, player, pos.getX(), pos.getY(), pos.getZ(), side, hitX, hitY, hitZ, mainHand.isEmpty() ? null : mainHand);
             } catch (Throwable t) {
                 LOG.warn("phantom.te.open: logic bridge dispatch failed (non-fatal): " + t.getMessage());
             }
