@@ -46,19 +46,13 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
 
     /** MTN-RENDER-002: RED-proof hook - forces captured bounds to full cube so hitbox checks fail. */
     public static final String BREAK_BOUNDS = "phantom.breakChestBounds";
-    /** MTN-RENDER-002: RED-proof hook - forces renderer to use single chest model regardless
-     *  of captured bounds (for the "double-chest selection" RED proof). */
-    public static final String BREAK_DOUBLE = "phantom.breakChestDouble";
 
     private final int invSize;
     private final String teSource;
     private final String chestTier;
     /** MTN-RENDER-002: captured 1.7.10 block bounds {minX,maxX,minY,maxY,minZ,maxZ} (1/16-scale,
-     *  max may exceed 1.0 for vanilla double chests). Full cube when capture unavailable. */
+     *  0..1 range; full cube when capture unavailable). */
     private final float[] bounds;
-    /** MTN-RENDER-002: derived from captured bounds — true if any dimension exceeds 1.0 (e.g.
-     *  vanilla double chest is ~2-wide). Always false when capture is unavailable (safe fallback). */
-    private final boolean isDoubleChest;
 
     public MtnProxyBlock(AbstractBlock.Settings settings, int invSize, String teSource) {
         this(settings, invSize, teSource, "", new float[]{ 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f });
@@ -74,11 +68,6 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
         this.teSource = teSource == null ? "" : teSource;
         this.chestTier = chestTier == null ? "" : chestTier;
         this.bounds = bounds == null ? new float[]{ 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f } : bounds.clone();
-        // MTN-RENDER-002: derive double-chest flag from raw captured bounds (no invSize heuristic).
-        // If any axis max > 1.0 (after clamping min), the original 1.7.10 block spanned >1 unit.
-        this.isDoubleChest = !Boolean.parseBoolean(System.getProperty(BREAK_DOUBLE, "false"))
-                && bounds != null && bounds.length >= 6
-                && (bounds[1] > 1.0f || bounds[3] > 1.0f || bounds[5] > 1.0f);
         setDefaultState(this.stateManager.getDefaultState().with(FACING, net.minecraft.util.math.Direction.NORTH));
     }
 
@@ -101,10 +90,6 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
         return invSize;
     }
 
-    /** MTN-RENDER-002: true if captured 1.7.10 bounds span >1.0 on any axis (vanilla double chest). */
-    public boolean isDoubleChest() {
-        return isDoubleChest;
-    }
 
     /** MTN-RENDER-002: captured 1.7.10 block bounds (copy), full cube when capture unavailable. */
     public float[] getBounds() {

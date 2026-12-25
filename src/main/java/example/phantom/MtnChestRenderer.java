@@ -28,7 +28,6 @@ import net.minecraft.util.math.RotationAxis;
  *   {@code -Dphantom.breakChestLid=true} freezes the lid
  *   {@code -Dphantom.breakChestLight=true} forces lightmap=0
  *   {@code -Dphantom.breakChestBounds=true} forces full-cube hitbox
- *   {@code -Dphantom.breakChestDouble=true} forces single model regardless of bounds
  */
 @Environment(EnvType.CLIENT)
 public class MtnChestRenderer implements BlockEntityRenderer<MtnProxyBlockEntity> {
@@ -37,18 +36,10 @@ public class MtnChestRenderer implements BlockEntityRenderer<MtnProxyBlockEntity
     public static final String BREAK_FACING = "phantom.breakChestFacing";
     /** MTN-RENDER-002: RED-proof hook - forces lightmap to 0 so lighting checks fail. */
     public static final String BREAK_LIGHT = "phantom.breakChestLight";
-    /** MTN-RENDER-002: RED-proof hook - forces single-chest model regardless of captured bounds. */
-    public static final String BREAK_DOUBLE = "phantom.breakChestDouble";
 
     private final ModelPart base;
     private final ModelPart lid;
     private final ModelPart latch;
-    /** MTN-RENDER-002: cached double-chest model parts. Reflection used only as fallback;
-     *  logged once via a volatile guard so it never repeats. */
-    private volatile boolean doubleChestModelLogOnce = true;
-    private ModelPart doubleBase;
-    private ModelPart doubleLid;
-    private ModelPart doubleLatch;
 
     public MtnChestRenderer(BlockEntityRendererFactory.Context ctx) {
         this();
@@ -59,27 +50,6 @@ public class MtnChestRenderer implements BlockEntityRenderer<MtnProxyBlockEntity
         this.base = root.getChild("bottom");
         this.lid = root.getChild("lid");
         this.latch = root.getChild("lock");
-        // MTN-RENDER-002: try to cache double-chest model parts via reflection (fallback only).
-        // Falls back to single if the method is absent (some MC versions). Logs once.
-        if (doubleChestModelLogOnce) {
-            try {
-                java.lang.reflect.Method big = ChestBlockEntityRenderer.class
-                        .getMethod("getBigTexturedModelData");
-                java.lang.Object bigData = big.invoke(null);
-                java.lang.reflect.Method create = bigData.getClass().getMethod("createModel");
-                ModelPart bigRoot = (ModelPart) create.invoke(bigData);
-                this.doubleBase = bigRoot.getChild("bottom");
-                this.doubleLid = bigRoot.getChild("lid");
-                this.doubleLatch = bigRoot.getChild("lock");
-                LOG.info("phantom.render: cached double-chest model parts via reflection");
-            } catch (Throwable ignore) {
-                this.doubleBase = this.base;
-                this.doubleLid = this.lid;
-                this.doubleLatch = this.latch;
-                LOG.warn("phantom.render: could not cache double-chest model parts (fallback to single)");
-            }
-            doubleChestModelLogOnce = false;
-        }
     }
 
     /** Tier texture id: {@code <modid>:textures/entity/chest/<tier>.png} (namespace from the block id). */
@@ -119,7 +89,8 @@ public class MtnChestRenderer implements BlockEntityRenderer<MtnProxyBlockEntity
             if (Boolean.parseBoolean(System.getProperty(BREAK_LIGHT, "false"))) {
                 lightmap = 0;
             } else if (be.getWorld() != null) {
-                lightmap = WorldRenderer.getLightmapCoordinates(be.getWorld(), be.getPos());
+                int lm = WorldRenderer.getLightmapCoordinates(be.getWorld(), be.getPos());
+                if (lm != 0) lightmap = lm;  // fallback to dispatcher light if chunk not loaded
             }
         } catch (Throwable ignore) { }
         // MTN-RENDER-002: pass OverlayTexture.DEFAULT_UV (not dispatcher's overlay=0) so the
@@ -142,14 +113,10 @@ public class MtnChestRenderer implements BlockEntityRenderer<MtnProxyBlockEntity
             float openness = 1.0f - be.getAnimationProgress(tickDelta);
             openness = 1.0f - openness * openness * openness;
             float pitch = -(openness * 1.5707964f);
-            // MTN-RENDER-002: select single or double chest model based on captured 1.7.10 bounds
-            // (not invSize or chestTier). Double-chest detection: any captured dimension > 1.0.
-            // -Dphantom.breakChestDouble=true forces single model for RED proof.
-            boolean isDouble = !Boolean.parseBoolean(System.getProperty(BREAK_DOUBLE, "false"))
-                    && be.isDoubleChest();
-            ModelPart curBase = isDouble ? doubleBase : base;
-            ModelPart curLid = isDouble ? doubleLid : lid;
-            ModelPart curLatch = isDouble ? doubleLatch : latch;
+            // MTN-RENDER-002: use single-chest model (IronChest is single-block; double-chest not applicable)
+            ModelPart curBase = base;
+            ModelPart curLid = lid;
+            ModelPart curLatch = latch;
             curLid.pitch = pitch;
             curLatch.pitch = pitch;
             curBase.render(matrices, vc, lightmap, effectiveOverlay);
@@ -160,5 +127,4 @@ public class MtnChestRenderer implements BlockEntityRenderer<MtnProxyBlockEntity
         }
     }
 
-    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("phantom-render");
-}
+ }
