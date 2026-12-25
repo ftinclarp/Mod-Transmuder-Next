@@ -1862,6 +1862,13 @@ public class PhantomBridge implements ModInitializer {
                 // names/icons/container titles captured on the phantom side) before proxies register.
                 MtnVisual.extractAndGenerate(autoDetectedMods, phantomRegistryFacts);
                 registerFabricProxies(cl);
+                // MTN-LOGIC-001: initialize the 1.7.10 logic dispatch bridge
+                try {
+                    MtnLogicBridge.init(cl, null);  // server will be set later by drivePhantomWorld
+                    LOG.info("phantom.logic: bridge initialized (lazy shadow world creation)");
+                } catch (Throwable logicT) {
+                    LOG.warn("phantom.logic: bridge init failed (non-fatal): " + logicT.getMessage());
+                }
             } else {
                 LOG.error("phantom.proxy: phantom registry capture not ready within "
                         + CAPTURE_WAIT_SECONDS + "s (ready=" + phantomRegistryReady

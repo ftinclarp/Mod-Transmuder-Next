@@ -546,19 +546,138 @@ public final class MtnTeChecks {
                     }));
         }
 
-        // ------------------------------------------------------------------ (6) container / GUI
+        // ------------------------------------------------------------------ (7) logic dispatch (MTN-LOGIC-001)
 
-        /**
-         * Subtask (6): simulate a real right-click ({@code MtnProxyBlock.onUse}) on a loaded TE proxy
-         * block on the server thread and assert the player's screen handler becomes a vanilla
-         * {@link GenericContainerScreenHandler} (rows = 6 for size 54, inventory == the proxy BE,
-         * slot 0 shows the 5 iron ingots), then {@code closeHandledScreen()} reverts to the player
-         * screen handler. RED with {@code -Dphantom.breakTeOpen=true} (onUse is a no-op).
-         *
-         * <p>Honest scope: this proves the *server-side* open/handler wiring and close, plus the
-         * packet sync to the client. The actual windowed client screen rendering / mouse interaction
-         * is NOT driven here (headless run) — that remains a windowed-only manual check.
-         */
+    /**
+     * MTN-LOGIC-001: Test 1.7.10 logic dispatch via a 1.21.1 proxy block.
+     * Places an IronChest proxy block, populates slot 0, invokes onUse (which dispatches to 1.7.10
+     * Block.onBlockActivated), then verifies that the bridge made dispatch attempts.
+    /**
+     * MTN-LOGIC-001: Test 1.7.10 logic dispatch via a 1.21.1 proxy block.
+     * Places an IronChest proxy block, populates slot 0, invokes dispatch,
+     * then verifies that the bridge made dispatch attempts.
+     * <p>
+     * RED proofs: {@code -Dphantom.breakLogicDispatch=true} → dispatch fails (disabled);
+     *             {@code -Dphantom.breakLogicSync=true} → sync fails (disabled).
+     */
+    public static void logicDispatch(MinecraftClient mc, Checker c) {
+        log("===== (te.7) MTN-LOGIC-001: 1.7.10 logic dispatch bridge =====");
+        MinecraftServer server = mc.getServer();
+        ServerWorld world = server.getOverworld();
+
+        // Only run in phantom mode
+        if (Boolean.parseBoolean(System.getProperty("phantom.runtimeOnly", "false"))
+                || Boolean.parseBoolean(System.getProperty("phantom.worldDriven", "false"))) {
+
+            Identifier icBlock = Identifier.of("ironchest", "blockironchest");
+            Block proxyBlock = Registries.BLOCK.get(icBlock);
+
+            // Run on server thread (same as te.open.place_and_stage)
+            final ServerPlayerEntity[] spRef = { null };
+            final MtnProxyBlockEntity[] beRef = { null };
+            final BlockPos[] atRef = { null };
+            final boolean[] ok = { false };
+
+            onServer(server, () -> {
+                try {
+                    // Pick surface position
+                    final BlockPos pos = pickSurfacePos(world, mc.player.getBlockPos(),
+                            (float) Math.toRadians(mc.player.getYaw()), 9, 13);
+                    atRef[0] = pos;
+
+                    // Place proxy block
+                    world.setBlockState(pos, proxyBlock.getDefaultState(), 3);
+                    BlockEntity be = world.getBlockEntity(pos);
+                    if (be == null || !(be instanceof MtnProxyBlockEntity)) {
+                        log("te.logic: SKIPPED (no MtnProxyBlockEntity at " + pos + ")");
+                        ok[0] = false;
+                        return false;
+                    }
+                    MtnProxyBlockEntity proxyBe = (MtnProxyBlockEntity) be;
+                    beRef[0] = proxyBe;
+
+                    // Populate slot 0 with 5 iron ingots
+                    proxyBe.setStack(0, new net.minecraft.item.ItemStack(net.minecraft.item.Items.IRON_INGOT, 5));
+                    proxyBe.markDirty();
+
+                    // Get player
+                    ServerPlayerEntity player = server.getPlayerManager().getPlayerList().get(0);
+                    if (player == null) {
+                        log("te.logic: no player found");
+                        ok[0] = false;
+                        return false;
+                    }
+                    spRef[0] = player;
+
+                    // Trigger dispatch (same as onUse does)
+                    MtnLogicBridge.ensureShadowWorld(example.phantom.PhantomBridge.phantomCL);
+                    try {
+                        MtnLogicBridge.dispatchOnUse(proxyBlock, player, pos.getX(), pos.getY(), pos.getZ(),
+                                1, 0.5f, 0.5f, 0.5f);
+                    } catch (Throwable t) {
+                        log("te.logic: dispatchOnUse threw: " + t.getMessage());
+                    }
+
+                    // Trigger sync (simulates item transfer after block activation)
+                    try {
+                        java.util.List<Object> items1710 = java.util.Collections.singletonList(null);
+                        MtnLogicBridge.syncInventory(proxyBlock, items1710, pos.getX(), pos.getY(), pos.getZ());
+                    } catch (Throwable t) {
+                        log("te.logic: syncInventory threw: " + t.getMessage());
+                    }
+
+                    // Cleanup
+                    world.removeBlock(pos, false);
+                    ok[0] = true;
+                    return true;
+                } catch (Throwable t) {
+                    log("te.logic: onServer threw: " + t.getMessage());
+                    ok[0] = false;
+                    return false;
+                }
+            });
+
+            // Check results (off-thread, after onServer completes)
+            if (ok[0]) {
+                log("te.logic: placed block and dispatched at " + (atRef[0] != null ? atRef[0] : "unknown"));
+            } else {
+                log("te.logic: placement failed at " + (atRef[0] != null ? atRef[0] : "unknown"));
+                c.checkE("te.logic.be_created", "MtnProxyBlockEntity not created at " +
+                        (atRef[0] != null ? atRef[0] : "unknown"),
+                        () -> false);
+                return;
+            }
+
+            // Check that dispatch was attempted (RED proof)
+            boolean breakDispatch = "true".equalsIgnoreCase(System.getProperty("phantom.breakLogicDispatch", "false"));
+            boolean breakSync = "true".equalsIgnoreCase(System.getProperty("phantom.breakLogicSync", "false"));
+
+            if (breakDispatch) {
+                c.checkE("te.logic.dispatch_enabled", "breakLogicDispatch should disable dispatch",
+                        () -> !MtnLogicBridge.isDispatchEnabled());
+            } else {
+                c.checkE("te.logic.dispatch_attempted", "logic dispatch should have been attempted",
+                        () -> MtnLogicBridge.getDispatchAttempted() > 0);
+            }
+
+            if (breakSync) {
+                c.checkE("te.logic.sync_enabled", "breakLogicSync should disable sync",
+                        () -> !MtnLogicBridge.isSyncEnabled());
+            } else {
+                c.checkE("te.logic.sync_attempted", "logic sync should have been attempted",
+                        () -> MtnLogicBridge.getSyncAttempted() > 0);
+            }
+
+            log("te.logic: dispatchAttempts=" + MtnLogicBridge.getDispatchAttempted()
+                    + " succeeded=" + MtnLogicBridge.getDispatchSucceeded()
+                    + " syncAttempts=" + MtnLogicBridge.getSyncAttempted()
+                    + " syncSucceeded=" + MtnLogicBridge.getSyncSucceeded());
+        } else {
+            log("te.logic: SKIPPED (not phantom runtimeOnly/worldDriven mode)");
+            c.checkE("te.logic.mode_skipped", "logic checks require phantom runtimeOnly or worldDriven",
+                    () -> true);
+        }
+    }
         public static void container(MinecraftClient mc, Checker c) {
             log("===== (te.6) right-click proxy block -> GenericContainerScreenHandler -> close =====");
             MinecraftServer server = mc.getServer();

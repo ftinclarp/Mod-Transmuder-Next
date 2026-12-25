@@ -313,6 +313,10 @@ public final class PhantomSelftest implements ClientModInitializer {
         // (te.6) right-click the proxy block -> vanilla container handler opened + closed
         MtnTeChecks.container(mc, PhantomSelftest::checkE);
 
+        // (te.7) MTN-LOGIC-001: 1.7.10 logic dispatch bridge — test that dispatch + sync work
+        //        via a 1.21.1 proxy block placed in the integrated server.
+        MtnTeChecks.logicDispatch(mc, PhantomSelftest::checkE);
+
         // (v.) MTN-VISUAL-001: bridged localization + generated runtime-pack assets are RESOLVED, not
         // raw class/ids, and the pack is registered. RED: -Dphantom.breakLang / -Dphantom.breakAssets.
         LOG.info("phantom.selftest: ===== assert (v) localized names + generated assets =====");

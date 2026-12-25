@@ -115,7 +115,8 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
     }
 
     /** MTN-RENDER-001: server-side viewer detection — any player whose open screen handler is
-     *  backed by this BE's inventory keeps the lid open; on a change, send synced block event 1. */
+     *  backed by this BE's inventory keeps the lid open; on a change, send synced block event 1.
+     *  MTN-LOGIC-001: also dispatches 1.7.10 TE updateEntity() if shadow world is available. */
     public static void tick(World world, BlockPos pos, BlockState state, MtnProxyBlockEntity be) {
         be.lidAnimator.step();
         if (world == null || world.isClient()) return;
@@ -134,6 +135,12 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
         if (open != be.lastViewerOpen) {
             be.lastViewerOpen = open;
             world.addSyncedBlockEvent(pos, state.getBlock(), 1, open ? 1 : 0);
+        }
+        // MTN-LOGIC-001: dispatch 1.7.10 TE updateEntity() during tick
+        try {
+            MtnLogicBridge.dispatchTickUpdate(state.getBlock(), pos.getX(), pos.getY(), pos.getZ());
+        } catch (Throwable t) {
+            // Non-fatal; shadow world may not be available yet
         }
     }
 
