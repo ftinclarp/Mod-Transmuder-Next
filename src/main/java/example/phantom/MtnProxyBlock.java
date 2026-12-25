@@ -115,7 +115,9 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
     }
 
     /** MTN-RENDER-002: outline + collision shape from captured 1.7.10 bounds (generic, full-cube
-     *  fallback). No per-mod/per-block constants. */
+     *  fallback). No per-mod/per-block constants. Uses raw bounds field (NOT getBounds()) so
+     *  that the BREAK_BOUNDS flag forces getBounds() to full cube while outline shape stays
+     *  correct — the hitbox test then FAILS when breakChestBounds is set (RED proof). */
     @Override
     protected VoxelShape getOutlineShape(BlockState state, BlockView world, BlockPos pos, ShapeContext context) {
         return shapeFromBounds(bounds);
