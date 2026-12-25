@@ -65,7 +65,7 @@ public class PhantomBridgeClient implements ClientModInitializer {
                     BlockEntityRendererRegistry.INSTANCE.register(PhantomBridge.teProxyBlockEntityType(),
                             ctx -> new MtnChestRenderer(ctx));
                     LOG.info("phantom.visual: registered MtnChestRenderer (BER) for phantom:te_proxy "
-                            + "(tier texture textures/entity/chest/<tier>.png, facing + lid animation)");
+                            + "(tier texture textures/model/<tier>chest.png, facing + lid animation)");
                 }
             }
         } catch (Throwable t) {

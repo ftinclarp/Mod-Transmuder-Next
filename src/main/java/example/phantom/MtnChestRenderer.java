@@ -28,6 +28,7 @@ import net.minecraft.util.math.RotationAxis;
  *   {@code -Dphantom.breakChestLid=true} freezes the lid
  *   {@code -Dphantom.breakChestLight=true} forces lightmap=0
  *   {@code -Dphantom.breakChestBounds=true} forces full-cube hitbox
+ *   {@code -Dphantom.breakChestTexturePath=true} resolves the wrong (missing) tier texture path
  */
 @Environment(EnvType.CLIENT)
 public class MtnChestRenderer implements BlockEntityRenderer<MtnProxyBlockEntity> {
@@ -36,6 +37,8 @@ public class MtnChestRenderer implements BlockEntityRenderer<MtnProxyBlockEntity
     public static final String BREAK_FACING = "phantom.breakChestFacing";
     /** MTN-RENDER-002: RED-proof hook - forces lightmap to 0 so lighting checks fail. */
     public static final String BREAK_LIGHT = "phantom.breakChestLight";
+    /** MTN-RENDER-003-FIX: RED-proof hook - appends "_missing" to the resolved texture file. */
+    public static final String BREAK_TEXTURE_PATH = "phantom.breakChestTexturePath";
 
     private final ModelPart base;
     private final ModelPart lid;
@@ -52,13 +55,28 @@ public class MtnChestRenderer implements BlockEntityRenderer<MtnProxyBlockEntity
         this.latch = root.getChild("lock");
     }
 
-    /** Tier texture id: {@code <modid>:textures/entity/chest/<tier>.png} (namespace from the block id). */
+    /** Tier texture id: {@code <modid>:textures/model/<tier>chest.png} (namespace from the block id).
+     *  This is the 1.7.10 mod's own model texture (e.g. ironchest:textures/model/ironchest.png on
+     *  1.21.1 where chest models use the block atlas / entity-cutout layer); earlier revisions
+     *  pointed at the vanilla-style {@code textures/entity/chest/<tier>.png}, which the 1.7.10 jars
+     *  do not ship (they store {@code textures/model/<tier>chest.png}), so the model rendered with
+     *  the missing texture. Returns null when no texture id can be resolved. */
     public static Identifier textureId(BlockState state, String tier) {
-        String ns = "ironchest";
+        if (state == null || tier == null) return null;
+        String t = tier.trim().toLowerCase(java.util.Locale.ROOT);
+        if (t.isEmpty()) return null;
+        String ns;
         try {
-            if (state != null) ns = Registries.BLOCK.getId(state.getBlock()).getNamespace();
-        } catch (Throwable ignore) { }
-        return Identifier.of(ns, TEXTURE_DIR + (tier == null ? "ironchest" : tier) + ".png");
+            ns = Registries.BLOCK.getId(state.getBlock()).getNamespace();
+        } catch (Throwable ignore) {
+            return null;
+        }
+        if (ns == null || ns.isEmpty()) return null;
+        String file = t.endsWith("chest") ? t : t + "chest";
+        if (Boolean.parseBoolean(System.getProperty(BREAK_TEXTURE_PATH, "false"))) {
+            file = file + "_missing";
+        }
+        return Identifier.of(ns, TEXTURE_DIR + file + ".png");
     }
 
     public static RenderLayer layerFor(Identifier texture) {
@@ -73,6 +91,7 @@ public class MtnChestRenderer implements BlockEntityRenderer<MtnProxyBlockEntity
         if (tier == null || tier.isEmpty()) return;
         BlockState state = be.getCachedState();
         Identifier tex = textureId(state, tier);
+        if (tex == null) return;
         VertexConsumer vc = vertexConsumers.getBuffer(layerFor(tex));
         float facing = 0.0f;
         try {
@@ -81,20 +100,18 @@ public class MtnChestRenderer implements BlockEntityRenderer<MtnProxyBlockEntity
                 facing = state.get(MtnProxyBlock.FACING).asRotation();
             }
         } catch (Throwable ignore) { }
-        // MTN-RENDER-002/003: use real world lightmap coordinates for the block position.
-        // If BE has no world, fall back to dispatcher light. If chunk not loaded or light=0,
-        // use sky-only light (15 << 20 = 0xF00000) so model is always visible.
+        // MTN-RENDER-002/003-FIX: use the real world lightmap coordinates for the block position.
+        // If the BE has no world (unit tests / detached), preserve the dispatcher light. When it
+        // does have a world, trust the lightmap as returned even when it is legitimately 0 (a dark
+        // or unlit position): the old code fabricated sky light 15 (0xF00000) whenever the real
+        // lightmap was 0, which made genuinely dark chests render lit and masked wrong lightmap
+        // coordinates. -Dphantom.breakChestLight=true still forces 0 (RED proof).
         int lightmap = light;
         try {
             if (Boolean.parseBoolean(System.getProperty(BREAK_LIGHT, "false"))) {
                 lightmap = 0;
             } else if (be.getWorld() != null) {
-                int lm = WorldRenderer.getLightmapCoordinates(be.getWorld(), be.getPos());
-                if (lm != 0) lightmap = lm;
-            }
-            // Always use at least sky light if lightmap is still 0 (chunk not loaded)
-            if (lightmap == 0 && !Boolean.parseBoolean(System.getProperty(BREAK_LIGHT, "false"))) {
-                lightmap = 0xF00000;  // max sky light, 0 block light
+                lightmap = WorldRenderer.getLightmapCoordinates(be.getWorld(), be.getPos());
             }
         } catch (Throwable ignore) { }
         // MTN-RENDER-002: pass OverlayTexture.DEFAULT_UV (not dispatcher's overlay=0) so the

@@ -460,7 +460,7 @@ public final class PhantomSelftest implements ClientModInitializer {
     private static final class SpyVC implements net.minecraft.client.render.VertexConsumer {
         final List<float[]> positions = new ArrayList<>();
         net.minecraft.client.render.RenderLayer layer;
-        int light = -1;
+        int lightU = -1, lightV = -1, packed = -1;
         // The vanilla ModelPart path calls the full vertex(...) default, which delegates to vertex(float,float,float).
         @Override public net.minecraft.client.render.VertexConsumer vertex(float x, float y, float z) {
             positions.add(new float[]{x, y, z});
@@ -469,7 +469,22 @@ public final class PhantomSelftest implements ClientModInitializer {
         @Override public net.minecraft.client.render.VertexConsumer color(int r, int g, int b, int a) { return this; }
         @Override public net.minecraft.client.render.VertexConsumer texture(float u, float v) { return this; }
         @Override public net.minecraft.client.render.VertexConsumer overlay(int u, int v) { return this; }
-        @Override public net.minecraft.client.render.VertexConsumer light(int u, int v) { this.light = u; return this; }
+        @Override public net.minecraft.client.render.VertexConsumer light(int packed) {
+            this.packed = packed;
+            this.lightU = packed & 0xFFFF;
+            this.lightV = (packed >>> 16) & 0xFFFF;
+            return this;
+        }
+        @Override public net.minecraft.client.render.VertexConsumer light(int u, int v) {
+            this.lightU = u;
+            this.lightV = v;
+            this.packed = ((v & 0xFFFF) << 16) | (u & 0xFFFF);
+            return this;
+        }
+        /** Sky light is bits 4-7 of the high (v) light word. */
+        int skyLight() { return (lightV >> 4) & 0xF; }
+        /** Block light is bits 4-7 of the low (u) light word. */
+        int blockLight() { return (lightU >> 4) & 0xF; }
         @Override public net.minecraft.client.render.VertexConsumer normal(float x, float y, float z) { return this; }
     }
 
@@ -518,9 +533,73 @@ public final class PhantomSelftest implements ClientModInitializer {
     }
 
     private static MtnProxyBlockEntity renderTestBe(MtnProxyBlock chest, net.minecraft.util.math.Direction facing) {
+        return renderTestBe(chest, facing, null, new BlockPos(0, 64, 0));
+    }
+
+    /** MTN-RENDER-003-FIX: BE placed in a real world (for real-lightmap checks: the BER must use
+     *  WorldRenderer.getLightmapCoordinates at the BE's position, including a legitimate 0). */
+    private static MtnProxyBlockEntity renderTestBe(MtnProxyBlock chest, net.minecraft.util.math.Direction facing,
+                                                    net.minecraft.world.World world, BlockPos pos) {
         BlockState st = chest.getDefaultState().with(MtnProxyBlock.FACING, facing);
-        return new MtnProxyBlockEntity(PhantomBridge.teProxyBlockEntityType(), new BlockPos(0, 64, 0), st, 27,
+        MtnProxyBlockEntity be = new MtnProxyBlockEntity(PhantomBridge.teProxyBlockEntityType(), pos, st, 27,
                 "IronChest.IRON|cpw.mods.ironchest.TileEntityIronChest");
+        if (world != null) be.setWorld(world);
+        return be;
+    }
+
+    /** Find a loaded world position whose real lightmap is non-zero (for world-lightmap checks). */
+    private static BlockPos findLoadedLitPos(MinecraftClient mc) {
+        if (mc == null || mc.player == null || mc.world == null) return null;
+        net.minecraft.world.World w = mc.world;
+        int px = mc.player.getBlockX(), py = mc.player.getBlockY(), pz = mc.player.getBlockZ();
+        for (int dx = 0; dx <= 2; dx++) {
+            for (int dz = 0; dz <= 2; dz++) {
+                for (int dy = 0; dy <= 24; dy++) {
+                    int x = px + dx, y = py + dy, z = pz + dz;
+                    if (y < w.getBottomY() || y > w.getTopY()) continue;
+                    BlockPos p = new BlockPos(x, y, z);
+                    if (w.getChunkManager().getChunk(x >> 4, z >> 4,
+                            net.minecraft.world.chunk.ChunkStatus.FULL, false) == null) continue;
+                    int lm = net.minecraft.client.render.WorldRenderer.getLightmapCoordinates(w, p);
+                    if (lm != 0) {
+                        LOG.info("phantom.selftest: lit world pos=" + p + " chunkLoaded=true lightmap=0x"
+                                + Integer.toHexString(lm) + " sky="
+                                + w.getLightLevel(net.minecraft.world.LightType.SKY, p) + " block="
+                                + w.getLightLevel(net.minecraft.world.LightType.BLOCK, p));
+                        return p;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Find a loaded world position whose real lightmap is legitimately 0 (dark / unlit). */
+    private static BlockPos findLoadedDarkPos(MinecraftClient mc) {
+        if (mc == null || mc.player == null || mc.world == null) return null;
+        net.minecraft.world.World w = mc.world;
+        int px = mc.player.getBlockX(), pz = mc.player.getBlockZ();
+        int bottom = w.getBottomY();
+        for (int dx = 0; dx <= 4; dx++) {
+            for (int dz = 0; dz <= 4; dz++) {
+                for (int y = bottom + 1; y <= Math.min(bottom + 16, w.getTopY()); y++) {
+                    int x = px + dx, z = pz + dz;
+                    BlockPos p = new BlockPos(x, y, z);
+                    if (w.getChunkManager().getChunk(x >> 4, z >> 4,
+                            net.minecraft.world.chunk.ChunkStatus.FULL, false) == null) continue;
+                    int sky = w.getLightLevel(net.minecraft.world.LightType.SKY, p);
+                    int blk = w.getLightLevel(net.minecraft.world.LightType.BLOCK, p);
+                    int lum = w.getBlockState(p).getLuminance();
+                    int lm = net.minecraft.client.render.WorldRenderer.getLightmapCoordinates(w, p);
+                    if (lm == 0 && sky == 0 && blk == 0 && lum == 0) {
+                        LOG.info("phantom.selftest: dark world pos=" + p + " chunkLoaded=true sky=0 block=0 "
+                                + "luminance=0 lightmap=0x0 (valid dark position)");
+                        return p;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     private static boolean isIronChestTexture(String path) {
@@ -559,6 +638,41 @@ public final class PhantomSelftest implements ClientModInitializer {
                         + "assets/ironchest/textures/model/ironchest.png byte-identically "
                         + "(-Dphantom.breakChestTexture=true RED proof)",
                 () -> isIronChestTexture("model/ironchest.png"));
+        // MTN-RENDER-003-FIX: the BER must resolve the REAL tier texture path (textures/model/
+        // <tier>chest.png, NOT the vanilla-style textures/entity/chest/<tier>.png) and the resource
+        // must be present in the loaded resource manager / texture manager.
+        checkE("render.chest_texture_resolves", "the BER resolves a non-existent tier texture path "
+                        + "(e.g. textures/entity/chest/iron.png instead of textures/model/ironchest.png) "
+                        + "or the resolved resource is not present (-Dphantom.breakChestTexturePath=true RED proof)",
+                () -> {
+                    if (chest == null) return false;
+                    BlockState st = chest.getDefaultState().with(MtnProxyBlock.FACING,
+                            net.minecraft.util.math.Direction.NORTH);
+                    MtnProxyBlockEntity be = renderTestBe(chest, net.minecraft.util.math.Direction.NORTH);
+                    String tier = be.getChestTier();
+                    Identifier tex = MtnChestRenderer.textureId(st, tier);
+                    Identifier expected = Identifier.of("ironchest", "textures/model/ironchest.png");
+                    boolean idOk = expected.equals(tex);
+                    boolean resPresent = false;
+                    boolean texLoaded = false;
+                    try {
+                        resPresent = tex != null && mc.getResourceManager().getResource(tex).isPresent();
+                        if (tex != null) {
+                            net.minecraft.client.texture.AbstractTexture t = mc.getTextureManager().getTexture(tex);
+                            texLoaded = t != null
+                                    && t != net.minecraft.client.texture.MissingSprite.getMissingSpriteTexture();
+                        }
+                    } catch (Throwable t) {
+                        LOG.error("phantom.selftest: texture resolution lookup threw " + t);
+                    }
+                    java.nio.file.Path stale = MtnVisual.generatedResourcesDir()
+                            .resolve("assets/ironchest/textures/entity/chest/iron.png");
+                    boolean staleAbsent = !java.nio.file.Files.exists(stale);
+                    LOG.info("phantom.selftest: BER tier='" + tier + "' texture=" + tex + " expected=" + expected
+                            + " idOk=" + idOk + " resourcePresent=" + resPresent + " textureLoaded=" + texLoaded
+                            + " staleEntityChestAbsent=" + staleAbsent);
+                    return idOk && resPresent && texLoaded && staleAbsent;
+                });
         checkE("render.chest_ber_registered", "the proxy BlockEntityType does not render through MtnChestRenderer "
                         + "(-Dphantom.breakChestRenderer=true RED proof)",
                 () -> {
@@ -718,9 +832,10 @@ public final class PhantomSelftest implements ClientModInitializer {
                             + java.util.Arrays.toString(b) + " OK");
                     return true;
                 });
-        // MTN-RENDER-002/003: BER lighting check (PASS normally, FAIL with break)
-        // Verifies that actual vertex light values are non-zero (not flat dark).
-        checkE("render.chest_lighting", "the BER uses real lightmap coordinates (not flat dark)",
+        // MTN-RENDER-002/003-FIX: BER dispatcher-light check (no world -> preserves dispatcher light).
+        // The old check compared only the low light word; now both words are captured as a packed value.
+        checkE("render.chest_lighting", "the BER does not preserve the dispatcher lightmap for a detached BE "
+                        + "(flat dark) (-Dphantom.breakChestLight=true RED proof)",
                 () -> {
                     if (chest == null) return false;
                     MtnProxyBlockEntity be = renderTestBe(chest, net.minecraft.util.math.Direction.NORTH);
@@ -728,27 +843,88 @@ public final class PhantomSelftest implements ClientModInitializer {
                         SpyVC spy = new SpyVC();
                         new MtnChestRenderer().render(be, 0.0f, new MatrixStack(),
                                 spyProvider(spy), 0xF000F0, 0);
-                        if (spy.light == 0) {
-                            LOG.error("phantom.selftest: BER used lightmap=0 (flat dark)");
+                        LOG.info("phantom.selftest: BER detached light packed=0x" + Integer.toHexString(spy.packed)
+                                + " u=0x" + Integer.toHexString(spy.lightU) + " v=0x" + Integer.toHexString(spy.lightV)
+                                + " sky=" + spy.skyLight() + " block=" + spy.blockLight());
+                        if (spy.packed != 0xF000F0) {
+                            LOG.error("phantom.selftest: BER detached lightmap=0x" + Integer.toHexString(spy.packed)
+                                    + " != dispatcher 0xF000F0");
                             return false;
                         }
-                        LOG.info("phantom.selftest: BER lightmap=0x" + Integer.toHexString(spy.light)
-                                + " (non-zero, lit in-world)");
-                        // Verify light value is in reasonable range (sky light >= 10)
-                        // spy.light = u from light(int u, int v) where u = packed_light >> 16
-                        // Sky light is bits 20-23 of packed light = bits 4-7 of u
-                        int skyLight = (spy.light >> 4) & 0xF;
-                        LOG.info("phantom.selftest: BER spy.light=0x" + Integer.toHexString(spy.light)
-                                + " sky=0x" + Integer.toHexString(skyLight));
-                        if (skyLight < 10) {
-                            LOG.warn("phantom.selftest: BER sky light=0x" + Integer.toHexString(skyLight)
-                                    + " (low, may cause dark rendering)");
+                        if (spy.skyLight() != 15 || spy.blockLight() != 15) {
+                            LOG.error("phantom.selftest: BER detached sky/block light = " + spy.skyLight() + "/"
+                                    + spy.blockLight() + " (expected 15/15)");
+                            return false;
                         }
                         return true;
                     } catch (Throwable t) {
                         LOG.error("phantom.selftest: BER lighting render threw " + t);
                         return false;
                     }
+                });
+        // MTN-RENDER-003-FIX: world-placed BE must use the real WorldRenderer lightmap at its pos.
+        checkE("render.chest_world_lightmap", "the BER does not use the real world lightmap coordinates at the "
+                        + "BE position (expected non-zero lightmap) (-Dphantom.breakChestLight=true RED proof)",
+                () -> {
+                    if (chest == null) return false;
+                    BlockPos pos = findLoadedLitPos(mc);
+                    if (pos == null) {
+                        LOG.error("phantom.selftest: no loaded lit world position found");
+                        return false;
+                    }
+                    int expected = net.minecraft.client.render.WorldRenderer.getLightmapCoordinates(mc.world, pos);
+                    if (expected == 0) {
+                        LOG.error("phantom.selftest: selected lit pos " + pos + " has lightmap 0");
+                        return false;
+                    }
+                    MtnProxyBlockEntity be = renderTestBe(chest, net.minecraft.util.math.Direction.NORTH,
+                            mc.world, pos);
+                    int sky = mc.world.getLightLevel(net.minecraft.world.LightType.SKY, pos);
+                    int blockLv = mc.world.getLightLevel(net.minecraft.world.LightType.BLOCK, pos);
+                    SpyVC spy = new SpyVC();
+                    new MtnChestRenderer().render(be, 0.0f, new MatrixStack(), spyProvider(spy), 0xF000F0, 0);
+                    LOG.info("phantom.selftest: BER world lit pos=" + pos + " expected=0x"
+                            + Integer.toHexString(expected) + " got=0x" + Integer.toHexString(spy.packed)
+                            + " sky=" + sky + " block=" + blockLv + " spySky=" + spy.skyLight()
+                            + " spyBlock=" + spy.blockLight());
+                    if (spy.packed != expected) {
+                        LOG.error("phantom.selftest: BER world lightmap mismatch expected=0x"
+                                + Integer.toHexString(expected) + " got=0x" + Integer.toHexString(spy.packed));
+                        return false;
+                    }
+                    return true;
+                });
+        // MTN-RENDER-003-FIX: a legitimately dark loaded position (lightmap 0) must stay 0; the old
+        // 0xF00000 sky-light fallback fabricated lit rendering for genuinely dark chests.
+        checkE("render.chest_dark_no_fallback", "the BER fabricates sky light (0xF00000) at a legitimately dark "
+                        + "loaded position whose real lightmap is 0",
+                () -> {
+                    if (chest == null) return false;
+                    BlockPos pos = findLoadedDarkPos(mc);
+                    if (pos == null) {
+                        LOG.error("phantom.selftest: no loaded dark world position found");
+                        return false;
+                    }
+                    int expected = net.minecraft.client.render.WorldRenderer.getLightmapCoordinates(mc.world, pos);
+                    MtnProxyBlockEntity be = renderTestBe(chest, net.minecraft.util.math.Direction.NORTH,
+                            mc.world, pos);
+                    SpyVC spy = new SpyVC();
+                    new MtnChestRenderer().render(be, 0.0f, new MatrixStack(), spyProvider(spy), 0xF000F0, 0);
+                    LOG.info("phantom.selftest: BER world dark pos=" + pos + " expected=0x"
+                            + Integer.toHexString(expected) + " got=0x" + Integer.toHexString(spy.packed)
+                            + " spySky=" + spy.skyLight() + " spyBlock=" + spy.blockLight()
+                            + " (no-fallback check: old code would force 0xF00000 here)");
+                    if (expected != 0) {
+                        LOG.error("phantom.selftest: selected dark pos " + pos + " lightmap not 0: 0x"
+                                + Integer.toHexString(expected));
+                        return false;
+                    }
+                    if (spy.packed != 0) {
+                        LOG.error("phantom.selftest: BER fabricated light at dark pos: got=0x"
+                                + Integer.toHexString(spy.packed) + " expected=0");
+                        return false;
+                    }
+                    return true;
                 });
         // RED proof 1: set breakChestBounds → hitbox test FAILS, then restore → PASS
         checkE("render.chest_bounds_red", "RED proof: breakChestBounds did not force getBounds()→full-cube",
@@ -773,42 +949,59 @@ public final class PhantomSelftest implements ClientModInitializer {
                     }
                     return true;
                 });
-        // RED proof 2: set breakChestLight → BER lightmap=0 → FAIL, then restore → PASS
+        // RED proof 2: set breakChestLight -> BER lightmap forced to 0 -> FAIL, then restore -> real
+        // world lightmap -> PASS. Uses a world-placed BE so the restore leg proves the real world
+        // lightmap is restored (works even when the harness itself was launched with break=true).
         checkE("render.chest_lighting_red", "RED proof: breakChestLight did not cause lighting FAIL then restore PASS",
                 () -> {
                     if (chest == null) return false;
-                    MtnProxyBlockEntity be = renderTestBe(chest, net.minecraft.util.math.Direction.NORTH);
+                    BlockPos pos = findLoadedLitPos(mc);
+                    if (pos == null) {
+                        LOG.error("phantom.selftest: no loaded lit world position found for RED proof");
+                        return false;
+                    }
+                    int expected = net.minecraft.client.render.WorldRenderer.getLightmapCoordinates(mc.world, pos);
+                    if (expected == 0) {
+                        LOG.error("phantom.selftest: RED proof lit pos " + pos + " has lightmap 0");
+                        return false;
+                    }
+                    MtnProxyBlockEntity be = renderTestBe(chest, net.minecraft.util.math.Direction.NORTH,
+                            mc.world, pos);
                     String old = System.getProperty("phantom.breakChestLight");
                     try {
                         System.setProperty("phantom.breakChestLight", "true");
-                        // Render with break=true → lightmap forced to 0 → FAIL
+                        // Render with break=true -> lightmap forced to 0 -> FAIL
                         SpyVC spy = new SpyVC();
                         new MtnChestRenderer().render(be, 0.0f, new MatrixStack(),
                                 spyProvider(spy), 0xF000F0, 0);
-                        if (spy.light != 0) {
-                            LOG.error("phantom.selftest: RED proof lightmap NOT forced to 0: 0x" + Integer.toHexString(spy.light));
+                        if (spy.packed != 0) {
+                            LOG.error("phantom.selftest: RED proof lightmap NOT forced to 0: 0x"
+                                    + Integer.toHexString(spy.packed));
                             return false;
                         }
                         LOG.info("phantom.selftest: RED proof lightmap=0 FAIL confirmed with breakChestLight=true");
                     } finally {
-                        System.clearProperty("phantom.breakChestLight");  // always clear, don't re-set old
+                        System.clearProperty("phantom.breakChestLight");
+                        if (old != null) System.setProperty("phantom.breakChestLight", old);
                     }
-                    // Render with break cleared → real lightmap → PASS
+                    // Render with break restored/cleared -> real world lightmap -> PASS
                     try {
                         SpyVC spy = new SpyVC();
                         new MtnChestRenderer().render(be, 0.0f, new MatrixStack(),
                                 spyProvider(spy), 0xF000F0, 0);
-                        if (spy.light == 0) {
-                            LOG.error("phantom.selftest: RED proof lightmap NOT restored (still 0)");
+                        LOG.info("phantom.selftest: RED proof restore got=0x" + Integer.toHexString(spy.packed)
+                                + " expected=0x" + Integer.toHexString(expected));
+                        if (spy.packed != expected) {
+                            LOG.error("phantom.selftest: RED proof lightmap NOT restored expected=0x"
+                                    + Integer.toHexString(expected) + " got=0x"
+                                    + Integer.toHexString(spy.packed));
                             return false;
                         }
-                        LOG.info("phantom.selftest: RED proof lightmap restored (non-zero) PASS");
+                        LOG.info("phantom.selftest: RED proof lightmap restored (real world lightmap) PASS");
                     } catch (Throwable t) {
                         LOG.error("phantom.selftest: RED proof restore threw " + t);
                         return false;
                     }
-                    // Restore original state
-                    if (old != null) System.setProperty("phantom.breakChestLight", old);
                     return true;
                 });
     }
@@ -907,5 +1100,3 @@ public final class PhantomSelftest implements ClientModInitializer {
         // MTN-RENDER-002: synthetic double-chest test — construct a proxy block with
         // captured 1.7.10 bounds spanning 2 units wide (vanilla double chest), render it,
         // and verify the BER selects the double model (wider bounds from vertex positions).
-
-

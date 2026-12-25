@@ -233,7 +233,7 @@ public final class MtnVisual {
         for (File j : modJars) {
             sb.append(j.getName()).append(':').append(j.length()).append(':').append(j.lastModified()).append(';');
         }
-        sb.append("pack=v3-entity-chest;");
+        sb.append("pack=v4-model-textures;");
         sb.append("facts=").append(facts.size());
         sb.append("|lang=").append(LANG.size());
         for (String k : new java.util.TreeSet<>(RESOLVED_NAMES.keySet())) sb.append(k).append("=").append(RESOLVED_NAMES.get(k)).append(';');
@@ -319,7 +319,7 @@ public final class MtnVisual {
                             writeJson(assets.resolve("models/block").resolve(shortName + "_empty.json"),
                                     "{\"textures\":{\"particle\":\"" + modid + ":block/" + tierBlockTex + "\"},\"elements\":[]}");
                             LOG.info("phantom.visual: chest proxy " + pid + " tier='" + chestTier
-                                    + "' -> empty blockstate model + entity/chest/" + chestTier + ".png (BER)");
+                                    + "' -> empty blockstate model + textures/model/" + chestTier + "chest.png (BER)");
                             facingVariants = chestFacingVariants(modid, shortName + "_empty");
                         } else {
                             facingVariants = chestFacingVariants(modid, shortName);
@@ -418,31 +418,21 @@ public final class MtnVisual {
                 + "\"facing=south\":{" + m + ",\"y\":180},\"facing=west\":{" + m + ",\"y\":270}";
     }
 
-    /** MTN-RENDER-001: resolve the chest tier for a proxy TE block and copy the tier's 1.7.10
-     *  {@code textures/model/<tier>chest.png} to {@code textures/entity/chest/<tier>.png} for the BER.
-     *  Returns the tier (e.g. "iron") or "" when the block is not a tiered chest. */
+    /** MTN-RENDER-001/003-FIX: resolve the chest tier for a proxy TE block by DETECTING the tier's
+     *  already-extracted 1.7.10 {@code textures/model/<tier>chest.png} (or {@code <tier>.png}). The
+     *  BER reads that model texture directly (renderer texture id {@code <modid>:textures/model/
+     *  <tier>chest.png}), so no entity/chest copy is made. Returns the tier (e.g. "iron") or ""
+     *  when no tier texture exists (caller falls back to the plain cube model). */
     private static String resolveChestTier(Path assets, String shortName, Object[] factsArr) {
         String tier = factsArr.length >= 17 && factsArr[16] != null ? String.valueOf(factsArr[16]).trim().toLowerCase(java.util.Locale.ROOT) : "";
         if (tier.isEmpty()) return "";
         Path modelDir = assets.resolve("textures/model");
-        Path src = null;
         for (String cand : new String[]{tier + "chest.png", tier + ".png"}) {
             Path p = modelDir.resolve(cand);
-            if (Files.isRegularFile(p)) { src = p; break; }
+            if (Files.isRegularFile(p)) return tier;
         }
-        if (src == null) {
-            LOG.warn("phantom.visual: chest tier '" + tier + "' for " + shortName + " has no textures/model/<tier>chest.png -> cube fallback");
-            return "";
-        }
-        try {
-            Path dst = assets.resolve("textures/entity/chest").resolve(tier + ".png");
-            Files.createDirectories(dst.getParent());
-            Files.copy(src, dst, StandardCopyOption.REPLACE_EXISTING);
-        } catch (Throwable t) {
-            LOG.warn("phantom.visual: failed copying chest entity texture for tier " + tier + ": " + t);
-            return "";
-        }
-        return tier;
+        LOG.warn("phantom.visual: chest tier '" + tier + "' for " + shortName + " has no textures/model/<tier>chest.png -> cube fallback");
+        return "";
     }
 
     /** Chest blocks: prefer a tier chest texture (model/ of the mod, or a blocks/<name> chest). */
