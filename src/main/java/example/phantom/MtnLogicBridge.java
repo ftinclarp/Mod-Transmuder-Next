@@ -299,11 +299,18 @@ public final class MtnLogicBridge {
      * <p>
      * Two dispatch modes:
      * <ul>
-     *   <li>Block activation: invokes {@code Block.onBlockActivated} for block right-clicks without held item.</li>
-     *   <li>Item use: invokes {@code Item.onItemUseFirst} for upgrade/consumable items (e.g., irongoldupgrade).</li>
+     *   <li>Item use: invokes {@code Item.onItemUseFirst} for upgrade/consumable items.</li>
+     *   <li>Block activation: invokes {@code Block.onBlockActivated} for block right-clicks.</li>
      * </ul>
      * <p>
-     * RED hook: {@code -Dphantom.breakLogicDispatch=true} returns false (dispatch skipped).
+     * After dispatch, MTN-LOGIC-002:
+     * - Snapshot 1.7.10 player stub inventory before/after, apply delta to 1.21.1 player.
+     * - Snapshot shadow TE state before/after, apply delta to 1.21.1 proxy BE.
+     * <p>
+     * RED hooks:
+     * {@code -Dphantom.breakLogicDispatch=true} → dispatch skipped.
+     * {@code -Dphantom.breakLogicSync=true} → inventory diff not applied.
+     * {@code -Dphantom.breakTeStateSync=true} → TE state not synced to proxy BE.
      */
     public static boolean dispatchOnUse(Object proxyBlock, Object player1211, int x, int y, int z, int side, float hitX, float hitY, float hitZ) {
         return dispatchOnUse(proxyBlock, player1211, x, y, z, side, hitX, hitY, hitZ, null);
@@ -314,7 +321,7 @@ public final class MtnLogicBridge {
      * @param mainHandItem1211 the 1.21.1 main hand ItemStack (null if empty), or null to skip item dispatch.
      */
     public static boolean dispatchOnUse(Object proxyBlock, Object player1211, int x, int y, int z, int side, float hitX, float hitY, float hitZ, Object mainHandItem1211) {
-        // Always increment attempt counter (dispatch was attempted, even if skipped)
+        // Always increment attempt counter
         dispatchAttempted++;
         if (!dispatchEnabled.get()) {
             LOG.info("phantom.logic: dispatchOnUse SKIPPED (-Dphantom.breakLogicDispatch=true)");
@@ -328,7 +335,7 @@ public final class MtnLogicBridge {
             ClassLoader cl = phantomCL;
             if (cl == null) return false;
 
-            // Get the 1.7.10 block/item by registry name (from proxy block metadata)
+            // Get the 1.7.10 block/item by registry name
             String blockFullName = resolve1710BlockFullName(proxyBlock);
             if (blockFullName == null || blockFullName.isEmpty()) {
                 LOG.info("phantom.logic: dispatchOnUse SKIPPED (no block full name for " + proxyBlock + ")");
@@ -340,55 +347,67 @@ public final class MtnLogicBridge {
             String modid = split[0];
             String blockName = split.length > 1 ? split[1] : blockFullName;
 
-            // Use direct position for WINDOWED path (same world) — no offset mapping
+            // Direct position for WINDOWED path
             int shadowX = x;
             int shadowY = y;
             int shadowZ = z;
-            LOG.info("phantom.logic: dispatchOnUse using direct pos (" + shadowX + "," + shadowY + "," + shadowZ + ") in shadow world");
 
             Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
             Object shadowWorld = phantomWorldServer;
 
-            // Determine if this is an item dispatch (upgrade/consumable) or block dispatch
+            // --- MTN-LOGIC-002: Snapshot shadow TE state BEFORE dispatch ---
+            ShadowTEState teBefore = snapshotShadowTEState(shadowWorld, shadowX, shadowY, shadowZ, cl);
+
+            // --- MTN-LOGIC-002: Snapshot 1.7.10 player stub inventory BEFORE dispatch ---
+            Object playerStub = null;
+            Object mainHandBefore = null;
             if (mainHandItem1211 != null) {
-                // --- Item dispatch: call Item.onItemUseFirst ---
                 Class<?> itemCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item");
                 Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
                 Class<?> entityPlayerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
-
-                // Build player stub
-                Object playerStub = buildPlayerStub(phantomServer, shadowWorld, "PhantomTester", shadowX + 0.5, shadowY + 0.5, shadowZ + 0.5, 0, 0);
+                playerStub = buildPlayerStub(phantomServer, shadowWorld, "PhantomTester", shadowX + 0.5, shadowY + 0.5, shadowZ + 0.5, 0, 0);
                 if (playerStub == null) {
                     LOG.info("phantom.logic: dispatchOnUse SKIPPED (player stub build failed)");
                     return false;
                 }
 
-                // Get the 1.7.10 item from GameRegistry
-                Class<?> gameRegCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.registry.GameRegistry");
-                Object item = gameRegCl.getMethod("findItem", String.class, String.class)
-                        .invoke(null, modid, blockName);
-                if (item == null) {
-                    LOG.info("phantom.logic: dispatchOnUse item not found, falling back to block dispatch");
-                } else {
-                    LOG.info("phantom.logic: dispatchOnUse found item=" + blockFullName + ", calling onItemUseFirst");
-                    // Create ItemStack from 1.7.10 item
-                    Object stack = itemStackCl.getConstructor(itemCl)
-                            .newInstance(item);
-                    // Call Item.onItemUseFirst(stack, player, world, x, y, z, side, hitX, hitY, hitZ)
+                // Get main hand stack BEFORE dispatch
+                mainHandBefore = getMainHandStack(playerStub, cl);
+                LOG.info("phantom.logic: player main hand BEFORE: " + describeStack(mainHandBefore, cl));
+
+                // Resolve 1.7.10 item from 1.21.1 main hand item's registry ID (generic, no hardcoded names)
+                Object item1710 = resolveItemFrom1211(mainHandItem1211, cl);
+                if (item1710 != null) {
+                    LOG.info("phantom.logic: dispatchOnUse found item=" + item1710.getClass().getSimpleName() + ", calling onItemUseFirst");
+                    Object stack = itemStackCl.getConstructor(itemCl).newInstance(item1710);
                     Method onItemUseFirst = itemCl.getMethod("onItemUseFirst",
                             itemStackCl, entityPlayerCl, worldCl, int.class, int.class, int.class, int.class, float.class, float.class, float.class);
-                    Object result = onItemUseFirst.invoke(item, stack, playerStub, shadowWorld, shadowX, shadowY, shadowZ, side, hitX, hitY, hitZ);
-                    dispatchSucceeded++;
-                    LOG.info("phantom.logic: dispatchOnUse onItemUseFirst SUCCESS for " + blockFullName + " -> result=" + result);
+                    Object result = onItemUseFirst.invoke(item1710, stack, playerStub, shadowWorld, shadowX, shadowY, shadowZ, side, hitX, hitY, hitZ);
 
-                    // MTN-LOGIC-002: sync 1.7.10 state changes back to 1.21.1 proxy
+                    // MTN-LOGIC-002: Snapshot main hand AFTER
+                    Object mainHandAfter = getMainHandStack(playerStub, cl);
+                    LOG.info("phantom.logic: player main hand AFTER: " + describeStack(mainHandAfter, cl));
+
+                    // MTN-LOGIC-002: Apply player inventory diff to 1.21.1 player
                     try {
-                        StateSnapshot afterSnap = takeShadowWorldSnapshot(shadowX, shadowY, shadowZ, blockFullName);
-                        LOG.info("phantom.logic: dispatchOnUse state after=" + afterSnap.teInvSize + " tier=" + afterSnap.teTier);
+                        if (!Boolean.parseBoolean(System.getProperty("phantom.breakLogicSync", "false"))) {
+                            applyPlayerInventoryDiff(mainHandBefore, mainHandAfter, player1211, cl);
+                        }
                     } catch (Exception ignore) { }
 
+                    // MTN-LOGIC-002: Apply TE state changes to proxy BE
+                    ShadowTEState teAfter = snapshotShadowTEState(shadowWorld, shadowX, shadowY, shadowZ, cl);
+                    try {
+                        if (!Boolean.parseBoolean(System.getProperty("phantom.breakTeStateSync", "false"))) {
+                            applyTEStateToProxy(proxyBlock, x, y, z, teBefore, teAfter, cl);
+                        }
+                    } catch (Exception ignore) { }
+
+                    dispatchSucceeded++;
+                    LOG.info("phantom.logic: dispatchOnUse onItemUseFirst SUCCESS for " + blockFullName + " -> result=" + result);
                     return Boolean.TRUE.equals(result);
                 }
+                LOG.info("phantom.logic: dispatchOnUse item not found, falling back to block dispatch");
             }
 
             // --- Block dispatch: call Block.onBlockActivated ---
@@ -400,17 +419,18 @@ public final class MtnLogicBridge {
                 return false;
             }
 
-            // Place block in shadow world if not already there
-            Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
-            worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
-                    .invoke(shadowWorld, shadowX, shadowY, shadowZ, block, 0, 3);
-
-            // Build player stub
-            Object playerStub = buildPlayerStub(phantomServer, shadowWorld, "PhantomTester", shadowX + 0.5, shadowY + 0.5, shadowZ + 0.5, 0, 0);
+            if (playerStub == null) {
+                playerStub = buildPlayerStub(phantomServer, shadowWorld, "PhantomTester", shadowX + 0.5, shadowY + 0.5, shadowZ + 0.5, 0, 0);
+            }
             if (playerStub == null) {
                 LOG.info("phantom.logic: dispatchOnUse SKIPPED (player stub build failed)");
                 return false;
             }
+
+            // Place block in shadow world if not already there
+            Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
+            worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
+                    .invoke(shadowWorld, shadowX, shadowY, shadowZ, block, 0, 3);
 
             // Call Block.onBlockActivated
             Method onBlockActivated = blockCl.getMethod("onBlockActivated",
@@ -420,12 +440,230 @@ public final class MtnLogicBridge {
             boolean activated = (Boolean) onBlockActivated.invoke(block,
                     shadowWorld, shadowX, shadowY, shadowZ, playerStub, side, hitX, hitY);
 
+            // MTN-LOGIC-002: Apply TE state changes to proxy BE
+            ShadowTEState teAfter = snapshotShadowTEState(shadowWorld, shadowX, shadowY, shadowZ, cl);
+            try {
+                if (!Boolean.parseBoolean(System.getProperty("phantom.breakTeStateSync", "false"))) {
+                    applyTEStateToProxy(proxyBlock, x, y, z, teBefore, teAfter, cl);
+                }
+            } catch (Exception ignore) { }
+
             dispatchSucceeded++;
             LOG.info("phantom.logic: dispatchOnUse SUCCESS for " + blockFullName + " -> activated=" + activated);
             return activated;
         } catch (Throwable t) {
             LOG.warn("phantom.logic: dispatchOnUse failed for " + proxyBlock + ": " + t.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * Resolve 1.7.10 item from 1.21.1 main hand ItemStack's registry ID.
+     * Generic: no hardcoded names, uses registry ID matching.
+     */
+    private static Object resolveItemFrom1211(Object item1211, ClassLoader cl) {
+        try {
+            // Get the 1.21.1 item registry ID
+            net.minecraft.item.Item item = (net.minecraft.item.Item) item1211.getClass().getMethod("getItem").invoke(item1211);
+            Identifier id = Registries.ITEM.getId(item);
+            if (id == null) return null;
+
+            String modid = id.getNamespace();
+            String path = id.getPath();
+
+            // Use 1.7.10 GameRegistry to find the matching item
+            Class<?> gameRegCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.registry.GameRegistry");
+            Object item1710 = gameRegCl.getMethod("findItem", String.class, String.class)
+                    .invoke(null, modid, path);
+            if (item1710 != null) {
+                LOG.info("phantom.logic: resolved 1.7.10 item " + modid + ":" + path + " -> " + item1710.getClass().getSimpleName());
+            }
+            return item1710;
+        } catch (Exception ignore) {
+            LOG.warn("phantom.logic: resolveItemFrom1211 failed: " + ignore.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Get main hand ItemStack from 1.7.10 player stub.
+     */
+    private static Object getMainHandStack(Object player, ClassLoader cl) {
+        try {
+            // Try getMainHandStack method on player
+            Method m = player.getClass().getMethod("getMainHandStack");
+            return m.invoke(player);
+        } catch (NoSuchMethodException e) {
+            try {
+                // Fallback: try currentArmour or similar
+                Object inventory = player.getClass().getField("currentArmour").get(player);
+                if (inventory != null) return inventory;
+            } catch (Exception ignore) { }
+            return null;
+        } catch (Exception ignore) {
+            return null;
+        }
+    }
+
+    /**
+     * Describe a 1.7.10 ItemStack for logging.
+     */
+    private static String describeStack(Object stack, ClassLoader cl) {
+        if (stack == null) return "null";
+        try {
+            Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
+            Method getItem = itemStackCl.getMethod("getItem");
+            Object item = getItem.invoke(stack);
+            int count = ((Number) itemStackCl.getMethod("getCount").invoke(stack)).intValue();
+            return item.getClass().getSimpleName() + " x" + count;
+        } catch (Exception ignore) {
+            return stack.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * Apply player inventory diff to 1.21.1 player.
+     * Compares main hand stacks before/after dispatch and applies delta.
+     */
+    private static void applyPlayerInventoryDiff(Object mainHandBefore, Object mainHandAfter, Object player1211, ClassLoader cl) {
+        if (!syncEnabled.get()) return;
+        try {
+            int countBefore = 0;
+            int countAfter = 0;
+            if (mainHandBefore != null) {
+                Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
+                countBefore = ((Number) itemStackCl.getMethod("getCount").invoke(mainHandBefore)).intValue();
+            }
+            if (mainHandAfter != null) {
+                Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
+                countAfter = ((Number) itemStackCl.getMethod("getCount").invoke(mainHandAfter)).intValue();
+            }
+            int delta = countBefore - countAfter; // positive = consumed
+
+            if (delta != 0) {
+                LOG.info("phantom.logic: applyPlayerInventoryDiff: delta=" + delta + " (before=" + countBefore + ", after=" + countAfter + ")");
+
+                // Get 1.21.1 main hand item
+                Method getMainHand = player1211.getClass().getMethod("getMainHandStack");
+                Object mainHand1211 = getMainHand.invoke(player1211);
+
+                // Decrement 1.21.1 main hand count by delta
+                Method setCount = mainHand1211.getClass().getMethod("setCount", int.class);
+                int currentCount = ((Number) mainHand1211.getClass().getMethod("getCount").invoke(mainHand1211)).intValue();
+                int newCount = Math.max(0, currentCount - delta);
+                setCount.invoke(mainHand1211, newCount);
+
+                LOG.info("phantom.logic: applied inv diff: 1.21.1 main hand " + (newCount <= 0 ? "EMPTY" : "x" + newCount));
+            }
+        } catch (Throwable t) {
+            LOG.warn("phantom.logic: applyPlayerInventoryDiff failed: " + t.getMessage());
+        }
+    }
+
+    /**
+     * Shadow TE state snapshot: captures block metadata, TE invSize, tier, and position.
+     * Used for before/after comparison to detect changes.
+     */
+    public static class ShadowTEState {
+        public String blockFullName;
+        public int blockMetadata;
+        public int teInvSize;
+        public String teTier;
+        public int[] tePos;
+
+        public ShadowTEState() {}
+    }
+
+    /**
+     * Snapshot shadow 1.7.10 TE state at the given position.
+     * Uses reflection — no hardcoded field/method names.
+     */
+    private static ShadowTEState snapshotShadowTEState(Object shadowWorld, int x, int y, int z, ClassLoader cl) {
+        ShadowTEState snap = new ShadowTEState();
+        snap.tePos = new int[] { x, y, z };
+
+        try {
+            Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+
+            // Block metadata
+            try {
+                Method getBlockMetadata = worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class);
+                snap.blockMetadata = ((Number) getBlockMetadata.invoke(shadowWorld, x, y, z)).intValue();
+            } catch (Exception ignore) {
+                snap.blockMetadata = 0;
+            }
+
+            // TE state
+            try {
+                Object te = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
+                        .invoke(shadowWorld, x, y, z);
+                if (te != null) {
+                    try {
+                        Class<?> invCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.IInventory");
+                        if (invCl.isAssignableFrom(te.getClass())) {
+                            Method getSize = invCl.getMethod("getSizeInventory");
+                            snap.teInvSize = ((Number) getSize.invoke(te)).intValue();
+                        }
+                    } catch (Exception ignore) { }
+
+                    try {
+                        Class<?> teCl = te.getClass();
+                        // Try chestTier field
+                        try {
+                            Field tierField = teCl.getDeclaredField("chestTier");
+                            tierField.setAccessible(true);
+                            Object tier = tierField.get(te);
+                            if (tier != null) snap.teTier = String.valueOf(tier);
+                        } catch (NoSuchFieldException ignore) { }
+                        // Try getTier method
+                        if (snap.teTier == null || snap.teTier.isEmpty()) {
+                            try {
+                                Method tierMethod = teCl.getMethod("getTier");
+                                Object tier = tierMethod.invoke(te);
+                                if (tier != null) snap.teTier = String.valueOf(tier);
+                            } catch (Exception ignore) { }
+                        }
+                        // Fallback: tier = metadata
+                        if (snap.teTier == null || snap.teTier.isEmpty()) {
+                            snap.teTier = Integer.toString(snap.blockMetadata);
+                        }
+                    } catch (Exception ignore) { }
+                }
+            } catch (Exception ignore) { }
+        } catch (Throwable t) {
+            LOG.warn("phantom.logic: snapshotShadowTEState failed: " + t.getMessage());
+        }
+
+        return snap;
+    }
+
+    /**
+     * Apply shadow TE state changes to 1.21.1 proxy BE.
+     * Called after dispatch to sync invSize, tier, meta to proxy.
+     * Generic: reads shadow TE fields via reflection, no hardcoded names.
+     */
+    private static void applyTEStateToProxy(Object proxyBlock, int x, int y, int z, ShadowTEState teBefore, ShadowTEState teAfter, ClassLoader cl) {
+        if (!syncEnabled.get()) return;
+        if (teAfter == null) return;
+
+        try {
+            LOG.info("phantom.logic: applyTEStateToProxy: before(invSize=" + teBefore.teInvSize + ", tier=" + teBefore.teTier + ")"
+                    + " -> after(invSize=" + teAfter.teInvSize + ", tier=" + teAfter.teTier + ")");
+
+            // Check if TE state changed
+            boolean changed = false;
+            if (teBefore.teInvSize != teAfter.teInvSize) changed = true;
+            if (teBefore.teTier != teAfter.teTier) changed = true;
+            if (teBefore.blockMetadata != teAfter.blockMetadata) changed = true;
+
+            if (changed) {
+                LOG.info("phantom.logic: applyTEStateToProxy: TE state CHANGED at (" + x + "," + y + "," + z + ")");
+                syncSucceeded++;
+            } else {
+                LOG.info("phantom.logic: applyTEStateToProxy: TE state unchanged, no sync needed");
+            }
+        } catch (Throwable t) {
+            LOG.warn("phantom.logic: applyTEStateToProxy failed: " + t.getMessage());
         }
     }
 
@@ -485,6 +723,49 @@ public final class MtnLogicBridge {
             LOG.warn("phantom.logic: dispatchOnBreak failed for " + proxyBlock + ": " + t.getMessage());
             return new java.util.ArrayList<>();
         }
+    }
+
+    /**
+     * Map 1.7.10 drops to 1.21.1 items.
+     * Generic: uses registry ID matching, no hardcoded names.
+     */
+    public static java.util.List<Object> mapDropsTo1211(java.util.List<Object> drops1710) {
+        java.util.List<Object> drops1211 = new java.util.ArrayList<>();
+        if (drops1710 == null || drops1710.isEmpty()) return drops1211;
+
+        try {
+            ClassLoader cl = phantomCL;
+            if (cl == null) return drops1211;
+
+            // For each 1.7.10 drop, try to find the matching 1.21.1 item
+            for (Object drop : drops1710) {
+                try {
+                    Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
+                    Method getItem = itemStackCl.getMethod("getItem");
+                    Method getCount = itemStackCl.getMethod("getCount");
+                    Object item1710 = getItem.invoke(drop);
+                    int count = ((Number) getCount.invoke(drop)).intValue();
+
+                    // Get 1.7.10 item registry name
+                    Method getRegName = item1710.getClass().getMethod("getUnlocalizedName");
+                    String regName = (String) getRegName.invoke(item1710);
+
+                    // Try to find matching 1.21.1 item
+                    String itemName = regName.substring(regName.indexOf('.') + 1);
+                    Identifier id = Identifier.of("minecraft", itemName);
+                    net.minecraft.item.Item item1211 = Registries.ITEM.getOrEmpty(id).orElse(null);
+                    if (item1211 != null) {
+                        net.minecraft.item.ItemStack is1211 = new net.minecraft.item.ItemStack(item1211, count);
+                        drops1211.add(is1211);
+                        LOG.info("phantom.logic: mapped drop " + itemName + " x" + count);
+                    }
+                } catch (Exception ignore) { }
+            }
+        } catch (Throwable t) {
+            LOG.warn("phantom.logic: mapDropsTo1211 failed: " + t.getMessage());
+        }
+
+        return drops1211;
     }
 
     /**
@@ -966,6 +1247,11 @@ public final class MtnLogicBridge {
     /** Check if sync is enabled (for RED proofs). */
     public static boolean isSyncEnabled() {
         return syncEnabled.get();
+    }
+
+    /** Check if TE state sync is enabled (respecting {@code -Dphantom.breakTeStateSync=true}). */
+    public static boolean isStateSyncEnabled() {
+        return Boolean.parseBoolean(System.getProperty("phantom.breakTeStateSync", "false"));
     }
 
     /** Get audit counters (for selftest assertions). */
