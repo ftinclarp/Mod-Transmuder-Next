@@ -211,3 +211,19 @@ exit 1; `-Dphantom.breakAssets=true` → 3 FAILURES (`assets_models_generated`, 
 - The `-Dphantom.runtimeOnly=true` selftest is **informational**: world-driven effect checks skip
   honestly (`[SKIP]` ≠ `[PASS]`) and the run is NOT GREEN by design. Acceptance is the world-driven
   run (89 checks, 0 FAILURES, 0 SKIPPED; RED `-Dphantom.breakTeStateSync=true` → 3 FAILURES).
+
+### Launcher parity, isolated (MTN-GUARD-001 rework)
+
+`FABRIC_API=1 scripts/launcher-parity-smoke.sh` no longer launches the user's launcher or touches
+`~/minecraft/instances/*`. It builds an owned `/tmp/mtn-agent/<runid>/parity/minecraft` (mods,
+natives), references the read-only FreesmLauncher stand (libraries + meta jsons) and the gradle
+caches (vanilla 1.21.1 client jar, loom assets), and launches **KnotClient directly** with
+fabric-loader 0.20.1 — still the default auto-launch path, no `-Dphantom.*` flags:
+
+- classpath resolved from the stand's meta jsons (1.21.1 version, org.lwjgl3 3.3.3,
+  fabric-loader 0.20.1, intermediary — ASM 9.10.1 etc.); fabric-api 0.102.0's nested
+  `META-INF/jars` module jars are flattened into the isolated mods/;
+- VERIFY (2026-12-26): **captured=13 registered=13 failed=0 title=1 → GREEN**, exit 0, with
+  `ItemGroupEvents present — creative tabs populated`; `--check-env` aborts 42 when a user game
+  is running. Evidence: `/tmp/mtn-runlogs/parity-isolated4.log` (guarded world-driven proof in
+  `/tmp/mtn-runlogs/guard-final.log` — RESULT 89/89, exit 0, no Minecraft window on `:0`).
