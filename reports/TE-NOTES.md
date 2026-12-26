@@ -172,3 +172,20 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
 - Selftest: 77/77 GREEN, 77/77 RED with breakTeStateSync.
 - Launcher parity: fabric-api REQUIRED primary cell (13/13).
 - Jar: 13e606c34e8ad8f13768dd933327b19651da7ea89baab998eb3962fa9cf44909.
+
+## FINAL STATUS (2026-12-26) — SUBTASK 2 (MTN-LOGIC-002) supersedes the counts above
+- World-driven REAL upgrade effect proven: proxy IronChest goes iron/54 -> gold/81 via the real
+  1.7.10 `IronChest:ironGoldUpgrade` (`onItemUseFirst` -> `applyUpgradeItem`) dispatched through the
+  bridge; `checkAndSyncShadowState` syncs proxy to gold/81 and the upgraded state persists on disk
+  (MtnChestTier=gold, MtnInvSize=81) and reloads.
+- selftest GREEN world-driven: 89 checks, 0 FAILURES, 0 SKIPPED (exit 0).
+- selftest RED (breakTeStateSync=true): effect `te.sync.tier_updated_after_upgrade` [FAIL] (NOT
+  skipped); 89 checks, 3 FAILURES (tier_updated + upgrade_persistence_on_disk +
+  upgrade_reload_from_saved_nbt), exit 1.
+- runtimeOnly: honest [SKIP]s (4 te.import + 2 te.logic + 4 te.sync), 77 checks, 0 FAILURES,
+  10 SKIPPED -> overall NOT GREEN, exit 1. No [PASS] for skipped checks.
+- breakLogicDispatch RED hook was previously a NO-OP (flag never read the property) — now wired;
+  breakLogicDispatch -> `dispatch_enabled` PASS + effect FAIL (exit 1). breakLogicSync sanitized.
+- commit: 4172798; dist jar sha256 b5cc41419ac36802cf3dc670c0dd81e5bdce5610b7f297aef9522f7a51ec421a.
+- Earlier "77/77" and "88/88" counts in this file are superseded by the 89-check matrix above
+  (the old logicSync faked/skipped the effect instead of proving it with a real world-driven dispatch).
