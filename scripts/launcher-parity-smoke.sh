@@ -59,6 +59,23 @@ API_JAR_CACHE="/mnt/Storage/dev/projects/java/mtn/Mod-Transmuder-Next/.gradle/lo
 if [ "$FABRIC_API" = "1" ]; then
   [ -f "$API_JAR_CACHE" ] || { echo "parity: ABORT — fabric-api remapped jar not found (expected for FABRIC_API=1)"; exit 42; }
   cp -p "$API_JAR_CACHE" "$GAME/mods/" 
+  # fabric-api 0.102.0 publishes as a NESTED-MODULES fat jar (48 module jars under META-INF/jars/).
+  # Under a direct KnotClient launch those nested jar URLs are not surfaced to the app classloader,
+  # so flatten them into the isolated mods/ as individual module jars (same set the launcher stages).
+  python3 - "$GAME/mods/fabric-api-0.102.0+1.21.1.jar" "$GAME/mods" <<'PY'
+import sys, zipfile, os, shutil
+src, outdir = sys.argv[1], sys.argv[2]
+z = zipfile.ZipFile(src)
+cnt = 0
+for n in z.namelist():
+    if n.startswith("META-INF/jars/") and n.endswith(".jar"):
+        target = os.path.join(outdir, os.path.basename(n))
+        if not os.path.exists(target):
+            with z.open(n) as f, open(target, "wb") as w:
+                shutil.copyfileobj(f, w)
+        cnt += 1
+print(f"parity: flattened {cnt} fabric-api nested module jars -> {outdir}")
+PY
   echo "parity: cell = WITH fabric-api"
 else
   echo "parity: cell = WITHOUT fabric-api (degradation cell, not a parity target)"
@@ -74,43 +91,63 @@ cp -a run/config/mtn "$GAME/config/" 2>/dev/null || true
 [ -d "$LAUNCHER_STAND/libraries" ] || { echo "parity: ABORT — launcher libraries stand missing at $LAUNCHER_STAND/libraries"; exit 42; }
 
 # ------------------------------ build classpath + natives (read-only reference) ---------------
-# Resolve the 1.21.1 version-json Maven coords + the lwjgl 3.3.3 group + fabric-loader subtree
-# + the isolated mods + the vanilla client jar (like the launcher does, but from local stand).
+# Replicate Prism's dependency resolution from the read-only meta jsons: the 1.21.1 version,
+# the org.lwjgl3 3.3.3 component, the fabric-loader component and the intermediary — each maven
+# coord resolved to the local stand library jar, plus the isolated mods + vanilla client jar.
 CLASSPATH="$(python3 - "$LAUNCHER_STAND" "$VANILLA_JAR" "$GAME/mods" <<'PY'
 import json, os, sys
 stand, vanilla, modsdir = sys.argv[1], sys.argv[2], sys.argv[3]
-meta = os.path.join(stand, "meta", "net.minecraft", "1.21.1.json")
-cp = []
-def resolve(g, a, v):
-    p = os.path.join(stand, "libraries", *g.split("."), a, v, f"{a}-{v}.jar")
-    return p if os.path.isfile(p) else None
-try:
-    d = json.load(open(meta))
+metadir = os.path.join(stand, "meta")
+COMPONENTS = [
+    "net.minecraft/1.21.1.json",
+    "org.lwjgl3/3.3.3.json",
+    "net.fabricmc.fabric-loader/0.20.1.json",
+    "net.fabricmc.intermediary/1.21.1.json",
+]
+jar = []
+def local_path(g, a, v, cls=None):
+    rel = os.path.join("libraries", *g.split("."), a, v)
+    base = f"{a}-{v}"
+    cands = [f"{base}{('-'+cls) if cls else ''}.jar"]
+    if cls:  # also try classifier-agnostic builds used by some stands
+        cands.append(base + ".jar")
+    for c in cands:
+        p = os.path.join(stand, rel, c)
+        if os.path.isfile(p):
+            return p
+    return None
+for comp in COMPONENTS:
+    meta = os.path.join(metadir, comp)
+    if not os.path.isfile(meta):
+        continue
+    try:
+        d = json.load(open(meta))
+    except Exception as e:
+        sys.stderr.write(f"meta skip {comp}: {e}\n"); continue
     for l in d.get("libraries", []):
-        name = l.get("name", "")
-        if not name: continue
-        parts = name.split(":")
-        if len(parts) >= 3:
-            g, a, v = parts[0], parts[1], parts[2]
-            p = resolve(g, a, v)
-            if p: cp.append(p)
-except Exception as e:
-    sys.stderr.write(f"meta warn: {e}\n")
-# lwjgl 3.3.3 group (mmc-pack.json component org.lwjgl3 3.3.3)
-for a in ["lwjgl","lwjgl-glfw","lwjgl-openal","lwjgl-stb","lwjgl-tinyfd","lwjgl-jemalloc","lwjgl-freetype","lwjgl-opengl"]:
-    p = resolve("org.lwjgl", a, "3.3.3")
-    if p: cp.append(p)
-# fabric-loader runtime subtree (loader + intermediary + mixin + asm + tiny-remapper)
-fl_root = os.path.join(stand, "libraries", "net", "fabricmc")
-for root, _, files in os.walk(fl_root):
-    for f in files:
-        if f.endswith(".jar") and "sources" not in f:
-            cp.append(os.path.join(root, f))
+        n = l.get("name", "")
+        if not n:
+            continue
+        parts = n.split(":")
+        if len(parts) < 3:
+            continue
+        g, a, v = parts[0], parts[1], parts[2]
+        cls = parts[3] if len(parts) >= 4 else None
+        if cls:                       # only keep the current-OS natives on the classpath
+            if "linux" not in cls:
+                continue
+        p = local_path(g, a, v, cls)
+        if p and p not in jar:
+            jar.append(p)
 # isolated mods + vanilla client
 for f in sorted(os.listdir(modsdir)):
-    if f.endswith(".jar"): cp.append(os.path.join(modsdir, f))
-cp.append(vanilla)
-print(":".join(cp))
+    if f.endswith(".jar"):
+        p = os.path.join(modsdir, f)
+        if p not in jar:
+            jar.append(p)
+if vanilla not in jar:
+    jar.append(vanilla)
+print(":".join(jar))
 PY
 )"
 [ -n "$CLASSPATH" ] || { echo "parity: ABORT — empty classpath (stand incomplete)"; exit 42; }
@@ -134,6 +171,9 @@ export DISPLAY="$DISP" WAYLAND_DISPLAY= XDG_SESSION_TYPE=x11 ALSOFT_DRIVERS=null
 
 # ------------------------------ launch KnotClient (own PGID, R3) ----------------------------
 LOGLATEST="$GAME/logs/latest.log"
+# The bare KnotClient launch has no log4j rolling-file appender, so all console output lands in
+# the captured stdout ($AI/launch.log); assert against that (not logs/latest.log).
+GREPTARGET="$AI/launch.log"
 JAVA="${JAVA:-/usr/lib/jvm/java-21-openjdk/bin/java}"
 setsid env DISPLAY="$DISP" WAYLAND_DISPLAY= XDG_SESSION_TYPE=x11 \
   "$JAVA" -Xmx"$MTN_CLIENT_XMX" -Djava.library.path="$GAME/natives" \
@@ -175,8 +215,8 @@ trap cleanup EXIT INT TERM
 SECS=0; OK=0
 while [ "$SECS" -lt "$MTN_GUARD_TIMEOUT" ]; do
   if ! kill -0 "$LAUNCH_PID" 2>/dev/null; then break; fi
-  if grep -aq "captured .* fact" "$LOGLATEST" 2>/dev/null && \
-     (grep -aq "phantom.proxy: registered\|FAILED to register proxy\|failed to register proxy" "$LOGLATEST" 2>/dev/null); then
+  if grep -aq "captured .* fact" "$GREPTARGET" 2>/dev/null && \
+     (grep -aq "phantom.proxy: registered\|FAILED to register proxy\|failed to register proxy" "$GREPTARGET" 2>/dev/null); then
     OK=1; break
   fi
   sleep 5; SECS=$((SECS+5))
@@ -187,13 +227,13 @@ if kill -0 "$LAUNCH_PID" 2>/dev/null; then
   mtn_guard_kill_pgid "$PGID"; wait "$LAUNCH_PID" 2>/dev/null || true
 fi
 
-CAPTURED=$(grep -ao "captured [0-9]* non-vanilla" "$LOGLATEST" 2>/dev/null | grep -o "[0-9]*" | head -1)
-REGISTERED=$(grep -ac "phantom.proxy: registered" "$LOGLATEST" 2>/dev/null)
-FAILED=$(grep -ac "FAILED to register proxy\|failed to register proxy" "$LOGLATEST" 2>/dev/null)
-TITLE=$(grep -ac "Setting user" "$LOGLATEST" 2>/dev/null)
-WARNED=$(grep -ac "creative tab not populated\|ItemGroupEvents absent\|fabric-api is required\|fabric-api.*required" "$LOGLATEST" 2>/dev/null)
+CAPTURED=$(grep -ao "captured [0-9]* non-vanilla" "$GREPTARGET" 2>/dev/null | grep -o "[0-9]*" | head -1)
+REGISTERED=$(grep -ac "phantom.proxy: registered" "$GREPTARGET" 2>/dev/null)
+FAILED=$(grep -ac "FAILED to register proxy\|failed to register proxy" "$GREPTARGET" 2>/dev/null)
+TITLE=$(grep -ac "Setting user" "$GREPTARGET" 2>/dev/null)
+WARNED=$(grep -ac "creative tab not populated\|ItemGroupEvents absent\|fabric-api is required\|fabric-api.*required" "$GREPTARGET" 2>/dev/null)
 
-echo "parity: captured=${CAPTURED:-?} registered=${REGISTERED:-0} failed=${FAILED:-0} title=${TITLE:-0} (log=$LOGLATEST)"
+echo "parity: captured=${CAPTURED:-?} registered=${REGISTERED:-0} failed=${FAILED:-0} title=${TITLE:-0} (log=$GREPTARGET)"
 
 [ "$OK" = "1" ] || { echo "parity: RED — no proxy registration observed in ${SECS}s"; exit 1; }
 
@@ -203,7 +243,7 @@ RC=0
 if [ "$FABRIC_API" = "1" ]; then
   [ "${CAPTURED:-0}" = "${REGISTERED:-0}" ] || { echo "parity: RED — registered (${REGISTERED}) != captured (${CAPTURED})"; RC=1; }
   [ "${REGISTERED:-0}" != "0" ] || { echo "parity: RED — no proxies registered"; RC=1; }
-  grep -aq "ItemGroupEvents present — creative tabs populated" "$LOGLATEST" 2>/dev/null \
+  grep -aq "ItemGroupEvents present — creative tabs populated" "$GREPTARGET" 2>/dev/null \
     || { echo "parity: RED — creative tabs not wired"; RC=1; }
 else
   [ "${REGISTERED:-0}" != "0" ] || { echo "parity: RED — degradation: no proxies registered"; RC=1; }
