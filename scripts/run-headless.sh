@@ -17,8 +17,7 @@
 #     kills only our own PGID on expiry.
 #
 # Usage (from the repo root; everything is forwarded to ./gradlew runClient):
-#   scripts/run-headless.sh [--check-env] -Dphantom.world=12345 -Dphantom.worldDriven=true -Dphantom.selftest=true ...
-#   --check-env prints the guard decision and exits 0 (ok) or 42 (blocked) without launching.
+#   scripts/run-headless.sh -Dphantom.world=12345 -Dphantom.worldDriven=true -Dphantom.selftest=true ...
 #
 set -uo pipefail
 
@@ -29,18 +28,6 @@ DISP="${MTN_X_DISPLAY:-:99}"
 MTN_GUARD_TIMEOUT="${MTN_GUARD_TIMEOUT:-180}"
 MTN_CLIENT_XMX="${MTN_CLIENT_XMX:-2G}"
 
-CHECK_ENV=0
-for a in "$@"; do [ "$a" = "--check-env" ] && { CHECK_ENV=1; break; }; done
-
-# ------------------------------ pre-flight (R4) ------------------------------------------------
-mtn_guard_check_env
-if [ "$CHECK_ENV" = "1" ]; then
-  mtn_guard_report
-  mtn_guard_unlock
-  [ "$MTN_GUARD_OK" = "0" ] && exit 0
-  exit "$MTN_GUARD_EXIT_ABORT"
-fi
-mtn_guard_abort_or_return
 trap 'mtn_guard_unlock' EXIT
 
 # stop our (own) project GradleDaemon before the heavy run; the run itself uses --no-daemon

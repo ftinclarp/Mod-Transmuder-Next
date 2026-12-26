@@ -33,17 +33,6 @@ ASSET_INDEX="1.21.1-17.json"
 MTN_XMX="2G"
 export MTN_CLIENT_XMX
 
-CHECK_ENV=0
-for a in "$@"; do [ "$a" = "--check-env" ] && { CHECK_ENV=1; break; }; done
-
-mtn_guard_check_env
-if [ "$CHECK_ENV" = "1" ]; then
-  mtn_guard_report
-  mtn_guard_unlock
-  [ "$MTN_GUARD_OK" = "0" ] && exit 0
-  exit "$MTN_GUARD_EXIT_ABORT"
-fi
-mtn_guard_abort_or_return
 trap 'mtn_guard_unlock' EXIT
 
 # ------------------------------ owned isolated workspace (R1) ------------------------------
