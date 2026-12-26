@@ -36,7 +36,8 @@ import org.slf4j.LoggerFactory;
 public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOpenable {
     private static final Logger LOG = LoggerFactory.getLogger("phantom-te");
     public static final int MIN_SIZE = 9;
-    public static final int MAX_SIZE = 54;
+    /** Largest 1.7.10 IronChest inventory is 81 (gold/copper); allow that + headroom. */
+    public static final int MAX_SIZE = 243;
     public static final int DEFAULT_SIZE = 27;
     public static final String NBT_INV_SIZE = "MtnInvSize";
     public static final String NBT_TE_SOURCE = "MtnTeSource";
@@ -297,26 +298,9 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
                 }
             } catch (Exception ignore) { }
 
-            // Read tier via reflection (try common field/method names)
+            // Read tier via shared resolver (IronChestType.getModelTexture -> chestTier -> getTier -> metadata)
             try {
-                String newTier = null;
-                try {
-                    Field tierField = teCl.getDeclaredField("chestTier");
-                    tierField.setAccessible(true);
-                    Object tier = tierField.get(shadowTE);
-                    if (tier != null) newTier = String.valueOf(tier);
-                } catch (NoSuchFieldException ignore) { }
-                if (newTier == null || newTier.isEmpty()) {
-                    try {
-                        Method tierMethod = teCl.getMethod("getTier");
-                        Object tier = tierMethod.invoke(shadowTE);
-                        if (tier != null) newTier = String.valueOf(tier);
-                    } catch (Exception ignore) { }
-                }
-                if (newTier == null || newTier.isEmpty()) {
-                    // Fallback: tier = metadata
-                    newTier = Integer.toString(shadowBlockMetadata);
-                }
+                String newTier = MtnLogicBridge.resolveShadowTier(shadowTE, shadowBlockMetadata, MtnLogicBridge.getPhantomCL());
                 if (newTier != null && !newTier.isEmpty() && !newTier.equals(chestTier)) {
                     chestTier = newTier;
                     markDirty();
@@ -361,29 +345,12 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
                 }
             } catch (Exception ignore) { }
 
-            // Read tier
+            // Read tier via shared resolver (IronChestType.getModelTexture -> chestTier -> getTier -> metadata)
             String newTier = null;
             try {
-                Class<?> teCl = te.getClass();
-                try {
-                    Field tierField = teCl.getDeclaredField("chestTier");
-                    tierField.setAccessible(true);
-                    Object tier = tierField.get(te);
-                    if (tier != null) newTier = String.valueOf(tier);
-                } catch (NoSuchFieldException ignore) { }
-                if (newTier == null || newTier.isEmpty()) {
-                    try {
-                        Method tierMethod = teCl.getMethod("getTier");
-                        Object tier = tierMethod.invoke(te);
-                        if (tier != null) newTier = String.valueOf(tier);
-                    } catch (Exception ignore) { }
-                }
-                if (newTier == null || newTier.isEmpty()) {
-                    try {
-                        Method getMeta = worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class);
-                        newTier = Integer.toString(((Number) getMeta.invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ())).intValue());
-                    } catch (Exception ignore) { }
-                }
+                Method getMeta = worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class);
+                int meta = ((Number) getMeta.invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ())).intValue();
+                newTier = MtnLogicBridge.resolveShadowTier(te, meta, cl);
             } catch (Exception ignore) { }
 
             boolean changed = false;

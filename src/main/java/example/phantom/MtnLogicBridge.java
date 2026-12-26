@@ -43,8 +43,12 @@ public final class MtnLogicBridge {
     private static volatile Object phantomWorldServer = null;   // 1.7.10 WorldServer reference
     private static volatile Object phantomServer = null;         // 1.7.10 MinecraftServer reference
     private static volatile ClassLoader phantomCL = null;        // phantom class loader
-    private static volatile AtomicBoolean dispatchEnabled = new AtomicBoolean(true);
-    private static volatile AtomicBoolean syncEnabled = new AtomicBoolean(true);
+    /** Redisable via {@code -Dphantom.breakLogicDispatch=true} (RED hook, checked at class load). */
+    private static volatile AtomicBoolean dispatchEnabled = new AtomicBoolean(
+            !"true".equalsIgnoreCase(System.getProperty("phantom.breakLogicDispatch", "false")));
+    /** Redisable via {@code -Dphantom.breakLogicSync=true} (RED hook, checked at class load). */
+    private static volatile AtomicBoolean syncEnabled = new AtomicBoolean(
+            !"true".equalsIgnoreCase(System.getProperty("phantom.breakLogicSync", "false")));
 
     /** MTN-LOGIC-001 audit counters: how many dispatch/sync operations have been attempted. */
     private static volatile int dispatchAttempted = 0;
@@ -85,6 +89,8 @@ public final class MtnLogicBridge {
 
             // Check if a WorldServer already exists
             if (server != null) {
+                // Remember the owning server so buildPlayerStub has a MinecraftServer reference.
+                phantomServer = server;
                 try {
                     Object world = msCl.getMethod("getWorldServer", int.class).invoke(server, 0);
                     if (world != null) {
@@ -219,7 +225,7 @@ public final class MtnLogicBridge {
 
             Object profile = profileCl.getConstructor(java.util.UUID.class, String.class)
                     .newInstance(java.util.UUID.randomUUID(), playerName);
-            Object iwm = iwmCl.getConstructor(wsCl).newInstance(world);
+            Object iwm = iwmCl.getConstructor(cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World")).newInstance(world);
 
             Class<?> mpCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayerMP");
             Object player = mpCl.getConstructor(mcSrvCl, wsCl, profileCl, iwmCl)
@@ -229,9 +235,13 @@ public final class MtnLogicBridge {
             entityCl.getMethod("setPosition", double.class, double.class, double.class)
                     .invoke(player, x, y, z);
 
-            Class<?> playerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
-            playerCl.getMethod("setYaw", float.class).invoke(player, yaw);
-            playerCl.getMethod("setPitch", float.class).invoke(player, pitch);
+            // 1.7.10 exposes rotationYaw/rotationPitch as public fields (no setYaw/setPitch).
+            try {
+                Field yawF = entityCl.getField("rotationYaw");
+                yawF.setFloat(player, yaw);
+                Field pitchF = entityCl.getField("rotationPitch");
+                pitchF.setFloat(player, pitch);
+            } catch (Exception ignore) { }
 
             return player;
         } catch (Throwable t) {
@@ -256,7 +266,7 @@ public final class MtnLogicBridge {
 
             Object profile = profileCl.getConstructor(java.util.UUID.class, String.class)
                     .newInstance(java.util.UUID.randomUUID(), playerName);
-            Object iwm = iwmCl.getConstructor(wsCl).newInstance(world);
+            Object iwm = iwmCl.getConstructor(cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World")).newInstance(world);
 
             Class<?> mpCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayerMP");
             Object player = mpCl.getConstructor(mcSrvCl, wsCl, profileCl, iwmCl)
@@ -266,12 +276,17 @@ public final class MtnLogicBridge {
             entityCl.getMethod("setPosition", double.class, double.class, double.class)
                     .invoke(player, x, y, z);
 
-            Class<?> playerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
-            playerCl.getMethod("setYaw", float.class).invoke(player, yaw);
-            playerCl.getMethod("setPitch", float.class).invoke(player, pitch);
+            // 1.7.10 exposes rotationYaw/rotationPitch as public fields (no setYaw/setPitch).
+            try {
+                Field yawF = entityCl.getField("rotationYaw");
+                yawF.setFloat(player, yaw);
+                Field pitchF = entityCl.getField("rotationPitch");
+                pitchF.setFloat(player, pitch);
+            } catch (Exception ignore) { }
 
             // Set main hand item from 1.21.1 item
             try {
+                Class<?> playerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
                 Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
                 // For now, set an empty stack — real conversion needs phantom CL item lookup
                 Object emptyStack = itemStackCl.getMethod("create").invoke(null);
@@ -411,9 +426,7 @@ public final class MtnLogicBridge {
             }
 
             // --- Block dispatch: call Block.onBlockActivated ---
-            Class<?> gameRegCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.registry.GameRegistry");
-            Object block = gameRegCl.getMethod("findBlock", String.class, String.class)
-                    .invoke(null, modid, blockName);
+            Object block = findBlockCaseInsensitive(cl, modid, blockName);
             if (block == null) {
                 LOG.info("phantom.logic: dispatchOnUse SKIPPED (block not found: " + blockFullName + ")");
                 return false;
@@ -471,10 +484,8 @@ public final class MtnLogicBridge {
             String modid = id.getNamespace();
             String path = id.getPath();
 
-            // Use 1.7.10 GameRegistry to find the matching item
-            Class<?> gameRegCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.registry.GameRegistry");
-            Object item1710 = gameRegCl.getMethod("findItem", String.class, String.class)
-                    .invoke(null, modid, path);
+            // Case-insensitive 1.7.10 registry lookup (game items use CamelCase, e.g. IronChest:ironGoldUpgrade).
+            Object item1710 = findItemCaseInsensitive(cl, modid, path);
             if (item1710 != null) {
                 LOG.info("phantom.logic: resolved 1.7.10 item " + modid + ":" + path + " -> " + item1710.getClass().getSimpleName());
             }
@@ -489,19 +500,57 @@ public final class MtnLogicBridge {
      * Get main hand ItemStack from 1.7.10 player stub.
      */
     private static Object getMainHandStack(Object player, ClassLoader cl) {
+        if (player == null) return null;
         try {
-            // Try getMainHandStack method on player
-            Method m = player.getClass().getMethod("getMainHandStack");
-            return m.invoke(player);
-        } catch (NoSuchMethodException e) {
+            Class<?> entityPlayerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
+            // InventoryPlayer<->EntityPlayer.inventory -> currentItem -> mainInventory[currentItem]
             try {
-                // Fallback: try currentArmour or similar
-                Object inventory = player.getClass().getField("currentArmour").get(player);
-                if (inventory != null) return inventory;
+                Field invField = entityPlayerCl.getField("inventory");
+                Object inventory = invField.get(player);
+                if (inventory != null) {
+                    try {
+                        Field currentItem = inventory.getClass().getField("currentItem");
+                        int cur = currentItem.getInt(inventory);
+                        Field mainInv = inventory.getClass().getField("mainInventory");
+                        Object[] arr = (Object[]) mainInv.get(inventory);
+                        if (arr != null && cur >= 0 && cur < arr.length && arr[cur] != null) {
+                            return arr[cur];
+                        }
+                    } catch (Exception ignore) { }
+                    try {
+                        Method getCurrent = inventory.getClass().getMethod("getCurrentItem");
+                        return getCurrent.invoke(inventory);
+                    } catch (Exception ignore) { }
+                }
             } catch (Exception ignore) { }
-            return null;
-        } catch (Exception ignore) {
-            return null;
+            // EntityPlayer convenience accessors
+            try {
+                Method get = entityPlayerCl.getMethod("getCurrentEquippedItem");
+                return get.invoke(player);
+            } catch (Exception ignore) { }
+            try {
+                Method get = entityPlayerCl.getMethod("getHeldItem");
+                return get.invoke(player);
+            } catch (Exception ignore) { }
+        } catch (Throwable ignore) { }
+        return null;
+    }
+
+    /**
+     * Read a 1.7.10 stack's size (public {@code stackSize} field; {@code getCount()} does not exist
+     * on the 1.7.10 layer).
+     */
+    private static int stackSizeOf(Object stack, ClassLoader cl) {
+        if (stack == null) return 0;
+        try {
+            Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
+            try {
+                return itemStackCl.getField("stackSize").getInt(stack);
+            } catch (Exception ignore) {
+                return ((Number) itemStackCl.getMethod("getCount").invoke(stack)).intValue();
+            }
+        } catch (Throwable ignore) {
+            return 0;
         }
     }
 
@@ -514,7 +563,7 @@ public final class MtnLogicBridge {
             Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
             Method getItem = itemStackCl.getMethod("getItem");
             Object item = getItem.invoke(stack);
-            int count = ((Number) itemStackCl.getMethod("getCount").invoke(stack)).intValue();
+            int count = stackSizeOf(stack, cl);
             return item.getClass().getSimpleName() + " x" + count;
         } catch (Exception ignore) {
             return stack.getClass().getSimpleName();
@@ -528,16 +577,8 @@ public final class MtnLogicBridge {
     private static void applyPlayerInventoryDiff(Object mainHandBefore, Object mainHandAfter, Object player1211, ClassLoader cl) {
         if (!syncEnabled.get()) return;
         try {
-            int countBefore = 0;
-            int countAfter = 0;
-            if (mainHandBefore != null) {
-                Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
-                countBefore = ((Number) itemStackCl.getMethod("getCount").invoke(mainHandBefore)).intValue();
-            }
-            if (mainHandAfter != null) {
-                Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
-                countAfter = ((Number) itemStackCl.getMethod("getCount").invoke(mainHandAfter)).intValue();
-            }
+            int countBefore = stackSizeOf(mainHandBefore, cl);
+            int countAfter = stackSizeOf(mainHandAfter, cl);
             int delta = countBefore - countAfter; // positive = consumed
 
             if (delta != 0) {
@@ -546,6 +587,7 @@ public final class MtnLogicBridge {
                 // Get 1.21.1 main hand item
                 Method getMainHand = player1211.getClass().getMethod("getMainHandStack");
                 Object mainHand1211 = getMainHand.invoke(player1211);
+                if (mainHand1211 == null) return;
 
                 // Decrement 1.21.1 main hand count by delta
                 Method setCount = mainHand1211.getClass().getMethod("setCount", int.class);
@@ -606,28 +648,8 @@ public final class MtnLogicBridge {
                         }
                     } catch (Exception ignore) { }
 
-                    try {
-                        Class<?> teCl = te.getClass();
-                        // Try chestTier field
-                        try {
-                            Field tierField = teCl.getDeclaredField("chestTier");
-                            tierField.setAccessible(true);
-                            Object tier = tierField.get(te);
-                            if (tier != null) snap.teTier = String.valueOf(tier);
-                        } catch (NoSuchFieldException ignore) { }
-                        // Try getTier method
-                        if (snap.teTier == null || snap.teTier.isEmpty()) {
-                            try {
-                                Method tierMethod = teCl.getMethod("getTier");
-                                Object tier = tierMethod.invoke(te);
-                                if (tier != null) snap.teTier = String.valueOf(tier);
-                            } catch (Exception ignore) { }
-                        }
-                        // Fallback: tier = metadata
-                        if (snap.teTier == null || snap.teTier.isEmpty()) {
-                            snap.teTier = Integer.toString(snap.blockMetadata);
-                        }
-                    } catch (Exception ignore) { }
+                    String tier = resolveShadowTier(te, snap.blockMetadata, cl);
+                    if (tier != null) snap.teTier = tier;
                 }
             } catch (Exception ignore) { }
         } catch (Throwable t) {
@@ -691,9 +713,7 @@ public final class MtnLogicBridge {
             if (blockFullName == null || blockFullName.isEmpty()) return new java.util.ArrayList<>();
 
             String[] split = blockFullName.split(":", 2);
-            Object block = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.registry.GameRegistry")
-                    .getMethod("findBlock", String.class, String.class)
-                    .invoke(null, split[0], split.length > 1 ? split[1] : blockFullName);
+            Object block = findBlockCaseInsensitive(cl, split[0], split.length > 1 ? split[1] : blockFullName);
             if (block == null) return new java.util.ArrayList<>();
 
             int[] sp = mapPosTo1710(x, y, z);
@@ -869,6 +889,85 @@ public final class MtnLogicBridge {
     // ================================================================== Helpers
 
     /**
+     * Case-insensitive 1.7.10 registry lookup (game-supplied registries use CamelCase names such as
+     * {@code IronChest:ironGoldUpgrade} while 1.21.1 identifiers are lower-case). Walks
+     * {@code RegistryNamespaced.getKeys()} / {@code getObject(Object)} and compares both the raw key
+     * and {@code getNameForObject} against {@code modid:path} with {@link String#equalsIgnoreCase}.
+     */
+    private static Object registryLookup(ClassLoader cl, String registryOwnerClass, String registryField,
+                                         String modid, String path) {
+        if (cl == null || modid == null || path == null) return null;
+        String want = modid + ":" + path;
+        try {
+            Object reg = cl.loadClass(registryOwnerClass).getField(registryField).get(null);
+            if (reg == null) return null;
+            Method getKeys = reg.getClass().getMethod("getKeys");
+            Method getObject = reg.getClass().getMethod("getObject", Object.class);
+            Object keys = getKeys.invoke(reg);
+            if (keys instanceof java.util.Set) {
+                for (Object k : (java.util.Set<?>) keys) {
+                    if (k == null) continue;
+                    if (want.equalsIgnoreCase(String.valueOf(k))) {
+                        return getObject.invoke(reg, k);
+                    }
+                }
+            }
+        } catch (Throwable ignore) { }
+        return null;
+    }
+
+    /** Case-insensitive 1.7.10 block lookup ({@code Block.blockRegistry}). */
+    private static Object findBlockCaseInsensitive(ClassLoader cl, String modid, String name) {
+        return registryLookup(cl, "mtn.minecraft_layer.net.minecraft.block.Block", "blockRegistry", modid, name);
+    }
+
+    /** Case-insensitive 1.7.10 item lookup ({@code Item.itemRegistry}). */
+    private static Object findItemCaseInsensitive(ClassLoader cl, String modid, String path) {
+        return registryLookup(cl, "mtn.minecraft_layer.net.minecraft.item.Item", "itemRegistry", modid, path);
+    }
+
+    /**
+     * Resolve a 1.7.10 TE's chest tier as a plain lower-case name ("iron", "gold", …).
+     * Preference order: {@code IronChestType.getModelTexture()} (strip {@code .png}, strip a trailing
+     * {@code "chest"} suffix) → {@code chestTier} field → {@code getTier()} → metadata.
+     */
+    public static String resolveShadowTier(Object te, int metadata, ClassLoader cl) {
+        try {
+            if (te != null) {
+                // IronChestType enum -> getModelTexture() ("goldchest.png")
+                try {
+                    Method getType = te.getClass().getMethod("getType");
+                    Object type = getType.invoke(te);
+                    if (type != null) {
+                        Method getModelTexture = type.getClass().getMethod("getModelTexture");
+                        Object mt = getModelTexture.invoke(type);
+                        if (mt != null) {
+                            String base = String.valueOf(mt).toLowerCase(java.util.Locale.ROOT).trim();
+                            if (base.endsWith(".png")) base = base.substring(0, base.length() - 4);
+                            if (base.endsWith("chest") && base.length() > 5) base = base.substring(0, base.length() - 5);
+                            if (!base.isEmpty()) return base;
+                        }
+                    }
+                } catch (Exception ignore) { }
+                // chestTier field
+                try {
+                    Field f = te.getClass().getDeclaredField("chestTier");
+                    f.setAccessible(true);
+                    Object t = f.get(te);
+                    if (t != null && !String.valueOf(t).trim().isEmpty()) return String.valueOf(t).trim();
+                } catch (Exception ignore) { }
+                // getTier() method
+                try {
+                    Method m = te.getClass().getMethod("getTier");
+                    Object t = m.invoke(te);
+                    if (t != null && !String.valueOf(t).trim().isEmpty()) return String.valueOf(t).trim();
+                } catch (Exception ignore) { }
+            }
+        } catch (Throwable ignore) { }
+        return metadata >= 0 ? Integer.toString(metadata) : null;
+    }
+
+    /**
      * Resolve the 1.7.10 block full name (modid:name) from a 1.21.1 proxy block.
      * The proxy block is registered with the same identifier as the 1.7.10 block
      * (e.g., "ironchest:blockironchest"), so we get the ID directly from 1.21.1
@@ -945,33 +1044,9 @@ public final class MtnLogicBridge {
                         }
                     } catch (Exception ignore) { }
 
-                    // Get tier via reflection (try common field/method names)
-                    try {
-                        // Try chestTier field
-                        try {
-                            Field tierField = te.getClass().getDeclaredField("chestTier");
-                            tierField.setAccessible(true);
-                            Object tier = tierField.get(te);
-                            if (tier != null) snap.teTier = String.valueOf(tier);
-                        } catch (NoSuchFieldException ignore) { }
-
-                        // Try getTier method
-                        if (snap.teTier == null || snap.teTier.isEmpty()) {
-                            try {
-                                Method tierMethod = te.getClass().getMethod("getTier");
-                                Object tier = tierMethod.invoke(te);
-                                if (tier != null) snap.teTier = String.valueOf(tier);
-                            } catch (Exception ignore) { }
-                        }
-
-                        // Try metadata-based tier detection (tier = metadata)
-                        if (snap.teTier == null || snap.teTier.isEmpty()) {
-                            try {
-                                // Some chests use metadata for tier: 0=iron, 1=gold, 2=diamond
-                                snap.teTier = Integer.toString(snap.blockMetadata);
-                            } catch (Exception ignore) { }
-                        }
-                    } catch (Exception ignore) { }
+                    // Get tier via shared resolver (getModelTexture -> chestTier -> getTier -> metadata)
+                    String tier = resolveShadowTier(te, snap.blockMetadata, cl);
+                    if (tier != null) snap.teTier = tier;
                 }
             } catch (Exception ignore) { }
 
@@ -1074,24 +1149,8 @@ public final class MtnLogicBridge {
                         }
                     } catch (Exception ignore) { }
 
-                    try {
-                        try {
-                            Field tierField = te.getClass().getDeclaredField("chestTier");
-                            tierField.setAccessible(true);
-                            Object tier = tierField.get(te);
-                            if (tier != null) snap.teTier = String.valueOf(tier);
-                        } catch (NoSuchFieldException ignore) { }
-                        if (snap.teTier == null || snap.teTier.isEmpty()) {
-                            try {
-                                Method tierMethod = te.getClass().getMethod("getTier");
-                                Object tier = tierMethod.invoke(te);
-                                if (tier != null) snap.teTier = String.valueOf(tier);
-                            } catch (Exception ignore) { }
-                        }
-                        if (snap.teTier == null || snap.teTier.isEmpty()) {
-                            snap.teTier = Integer.toString(snap.blockMetadata);
-                        }
-                    } catch (Exception ignore) { }
+                    String tier = resolveShadowTier(te, snap.blockMetadata, cl);
+                    if (tier != null) snap.teTier = tier;
                 }
             } catch (Exception ignore) { }
 
@@ -1140,7 +1199,6 @@ public final class MtnLogicBridge {
             if (te == null) return null;
 
             int invSize = 0;
-            String tier = "";
 
             // Get inventory size
             try {
@@ -1151,28 +1209,17 @@ public final class MtnLogicBridge {
                 }
             } catch (Exception ignore) { }
 
-            // Get tier
+            // Resolve tier (shared resolver; never throws on non-numeric names like "iron"/"gold")
+            int metadata = 0;
             try {
-                try {
-                    Field tierField = te.getClass().getDeclaredField("chestTier");
-                    tierField.setAccessible(true);
-                    Object t = tierField.get(te);
-                    if (t != null) tier = String.valueOf(t);
-                } catch (NoSuchFieldException ignore) { }
-                if (tier == null || tier.isEmpty()) {
-                    try {
-                        Method tierMethod = te.getClass().getMethod("getTier");
-                        Object t = tierMethod.invoke(te);
-                        if (t != null) tier = String.valueOf(t);
-                    } catch (Exception ignore) { }
-                }
-                if (tier == null || tier.isEmpty()) {
-                    Method getMeta = worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class);
-                    tier = Integer.toString(((Number) getMeta.invoke(shadowWorld, x, y, z)).intValue());
-                }
+                Method getMeta = worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class);
+                metadata = ((Number) getMeta.invoke(shadowWorld, x, y, z)).intValue();
             } catch (Exception ignore) { }
+            String tier = resolveShadowTier(te, metadata, cl);
+            if (tier != null) LOG.info("phantom.logic: getShadowWorldTeState at (" + x + "," + y + "," + z
+                    + ") invSize=" + invSize + " tier=" + tier);
 
-            return new int[] { invSize, Integer.parseInt(tier) };
+            return new int[] { invSize, metadata };
         } catch (Throwable t) {
             LOG.warn("phantom.logic: getShadowWorldTeState failed: " + t.getMessage());
             return null;

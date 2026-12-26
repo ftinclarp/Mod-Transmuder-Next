@@ -212,6 +212,9 @@ public class PhantomBridge implements ModInitializer {
                 Constructor<?> ctor = isCl.getConstructor(mcCl, String.class, String.class, wsCl);
                 Object server = ctor.newInstance(mc, "PhantomWorld", name, settings);
                 phantomIntegratedServer = server;
+                // MTN-LOGIC-002: hand the real server to the logic bridge so the shadow world and
+                // player-stub construction share this IntegratedServer (buildPlayerStub needs it).
+                MtnLogicBridge.init(cl, server);
                 LOG.info("phantom.world: starting phantom 1.7.10 IntegratedServer '" + name
                         + "' seed=" + seed + " type=" + worldType + " directly from host (no loading screen)");
                 server.getClass().getMethod("startServerThread").invoke(server);

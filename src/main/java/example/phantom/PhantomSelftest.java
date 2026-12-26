@@ -143,6 +143,7 @@ public final class PhantomSelftest implements ClientModInitializer {
 
     static final List<String> failures = new ArrayList<>();
     static int checks = 0;
+    static int skipped = 0;
 
     static void check(String name, String wouldFailIf, boolean ok, String detail) {
         checks++;
@@ -150,6 +151,25 @@ public final class PhantomSelftest implements ClientModInitializer {
         LOG.info("phantom.selftest: [" + status + "] " + name + " — would fail if " + wouldFailIf + " — " + detail);
         if (!ok) failures.add(name + " : " + detail);
     }
+
+    /** An honest skip: logged {@code [SKIP]}, NOT counted as a check, and never rendered as PASS. */
+    static void skip(String name, String why) {
+        skipped++;
+        LOG.info("phantom.selftest: [SKIP] " + name + " — " + why);
+    }
+
+    /** Checker sink used by all MtnTeChecks phases: forwards checkE/skip to the selftest helpers. */
+    static final MtnTeChecks.Checker CHECKER = new MtnTeChecks.Checker() {
+        @Override
+        public void checkE(String name, String wouldFailIf, java.util.function.BooleanSupplier body) {
+            PhantomSelftest.checkE(name, wouldFailIf, body);
+        }
+
+        @Override
+        public void skip(String name, String why) {
+            PhantomSelftest.skip(name, why);
+        }
+    };
 
     /** Run a boolean assertion; if the body throws, print the exception and FAIL (no swallowing). */
     static void checkE(String name, String wouldFailIf, java.util.function.BooleanSupplier body) {
@@ -302,24 +322,24 @@ public final class PhantomSelftest implements ClientModInitializer {
                 "hand=" + Registries.ITEM.getId(hand.getItem()) + " x" + hand.getCount() + " empty=" + hand.isEmpty());
 
         // (te.3) proxy BE persists across chunk save -> reload
-        MtnTeChecks.persistence(mc, PhantomSelftest::checkE);
+        MtnTeChecks.persistence(mc, CHECKER);
 
         // (te.4) NBT / ItemStack round-trip 1.7.10 <-> 1.21.1
-        MtnTeChecks.nbtRoundTrip(mc, PhantomSelftest::checkE);
+        MtnTeChecks.nbtRoundTrip(mc, CHECKER);
 
-        // (te.5) real 1.7.10 IronChest TE import -> proxy BE (skips w/o a driven-world snapshot)
-        MtnTeChecks.realTeImport(mc, PhantomSelftest::checkE);
+        // (te.5) real 1.7.10 IronChest TE import -> proxy BE (skips honestly w/o a driven-world snapshot)
+        MtnTeChecks.realTeImport(mc, CHECKER);
 
         // (te.6) right-click the proxy block -> vanilla container handler opened + closed
-        MtnTeChecks.container(mc, PhantomSelftest::checkE);
+        MtnTeChecks.container(mc, CHECKER);
 
         // (te.7) MTN-LOGIC-001: 1.7.10 logic dispatch bridge — test that dispatch + sync work
         //        via a 1.21.1 proxy block placed in the integrated server.
-        MtnTeChecks.logicDispatch(mc, PhantomSelftest::checkE);
+        MtnTeChecks.logicDispatch(mc, CHECKER);
 
         // (te.8) MTN-LOGIC-002: player inventory diff & TE state sync — test that dispatch
         //        changes inventory and TE state, and that RED proofs work.
-        MtnTeChecks.logicSync(mc, PhantomSelftest::checkE);
+        MtnTeChecks.logicSync(mc, CHECKER);
 
         // (v.) MTN-VISUAL-001: bridged localization + generated runtime-pack assets are RESOLVED, not
         // raw class/ids, and the pack is registered. RED: -Dphantom.breakLang / -Dphantom.breakAssets.
@@ -1064,12 +1084,19 @@ public final class PhantomSelftest implements ClientModInitializer {
             {"ironchest", "item/diamondcrystalupgrade"}, {"ironchest", "block/blockironchest"},
     };
 
-    /** Report RESULT + failures, then exit 0 (clean) or 1 (RED). */
+    /** Report RESULT + failures, then exit 0 (clean) or 1 (RED / not-green). */
     static void finish(MinecraftClient mc) {
-        LOG.info("phantom.selftest: ============ RESULT: " + checks + " checks, " + failures.size() + " FAILURES ============");
+        LOG.info("phantom.selftest: ============ RESULT: " + checks + " checks, " + failures.size() + " FAILURES, "
+                + skipped + " SKIPPED ============");
         if (!failures.isEmpty()) {
             for (String f : failures) LOG.error("phantom.selftest: FAILED CHECK -> " + f);
             LOG.error("phantom.selftest: overall FAIL -> System.exit(" + EXIT_FAIL + ") (runClient build FAILS)");
+            System.exit(EXIT_FAIL);
+        }
+        if (skipped > 0) {
+            // Honest skip semantics: a run with skips is NOT green (0 FAILURES but not all effects proven).
+            LOG.error("phantom.selftest: overall NOT GREEN (skipped=" + skipped + "; not all effects proven) -> System.exit("
+                    + EXIT_FAIL + ")");
             System.exit(EXIT_FAIL);
         }
         LOG.info("phantom.selftest: overall PASS -> scheduleStop() (clean, exit 0)");

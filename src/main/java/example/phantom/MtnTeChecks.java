@@ -31,9 +31,11 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -57,6 +59,11 @@ public final class MtnTeChecks {
     /** Sink for PASS/FAIL checks owned by {@link PhantomSelftest}. */
     public interface Checker {
         void checkE(String name, String wouldFailIf, java.util.function.BooleanSupplier body);
+
+        /** Honest skip: logged {@code [SKIP]}, never counted as a check and never reported as PASS. */
+        default void skip(String name, String why) {
+            log("[SKIP] " + name + " — " + why);
+        }
     }
 
     private static void log(String s) {
@@ -464,14 +471,25 @@ public final class MtnTeChecks {
             ServerWorld world = server.getOverworld();
             final NbtCompound[] snapRef = { null };
             if (System.getProperty("phantom.world") == null) {
-                log("te.import: not a world-driven run (-Dphantom.world unset) — skipping (stays green)");
+                log("te.import: not a world-driven run (-Dphantom.world unset)");
+                c.skip("te.import.place_proxy", "no driven 1.7.10 world (phantom.world unset)");
+                c.skip("te.import.into_be", "no driven 1.7.10 world (phantom.world unset)");
+                c.skip("te.import.reverse_sanity", "no driven 1.7.10 world (phantom.world unset)");
+                c.skip("te.import.cleanup", "no driven 1.7.10 world (phantom.world unset)");
                 return;
             }
             long t0 = System.currentTimeMillis();
             snapRef[0] = PhantomBridge.waitForPhantomTeSnapshot("ironchest:blockironchest", 30_000L);
             log("te.import: waited " + (System.currentTimeMillis() - t0)
-                    + "ms for snapshot -> " + (snapRef[0] == null ? "NONE (skip; non-world-driven matrix stays green)" : snapRef[0].toString()));
-            if (snapRef[0] == null) return; // no driven world -> nothing to import; skip without FAIL
+                    + "ms for snapshot -> " + (snapRef[0] == null ? "NONE" : snapRef[0].toString()));
+            if (snapRef[0] == null) {
+                log("te.import: snapshot was never captured by the world driver");
+                c.skip("te.import.place_proxy", "no real IronChest TE snapshot captured");
+                c.skip("te.import.into_be", "no real IronChest TE snapshot captured");
+                c.skip("te.import.reverse_sanity", "no real IronChest TE snapshot captured");
+                c.skip("te.import.cleanup", "no real IronChest TE snapshot captured");
+                return;
+            }
 
             final BlockPos[] atRef = { null };
             final MtnProxyBlockEntity[] beRef = { null };
@@ -577,6 +595,7 @@ public final class MtnTeChecks {
             final MtnProxyBlockEntity[] beRef = { null };
             final BlockPos[] atRef = { null };
             final boolean[] ok = { false };
+            final boolean[] shadowRef = { false };
 
             onServer(server, () -> {
                 try {
@@ -611,6 +630,7 @@ public final class MtnTeChecks {
 
                     // Trigger dispatch (same as onUse does)
                     MtnLogicBridge.ensureShadowWorld(example.phantom.PhantomBridge.phantomCL);
+                    shadowRef[0] = MtnLogicBridge.getPhantomWorldServer() != null;
                     try {
                         MtnLogicBridge.dispatchOnUse(proxyBlock, player, pos.getX(), pos.getY(), pos.getZ(),
                                 1, 0.5f, 0.5f, 0.5f);
@@ -651,21 +671,28 @@ public final class MtnTeChecks {
             // Check that dispatch was attempted (RED proof)
             boolean breakDispatch = "true".equalsIgnoreCase(System.getProperty("phantom.breakLogicDispatch", "false"));
             boolean breakSync = "true".equalsIgnoreCase(System.getProperty("phantom.breakLogicSync", "false"));
+            boolean hasShadowWorld = shadowRef[0];
 
-            if (breakDispatch) {
-                c.checkE("te.logic.dispatch_enabled", "breakLogicDispatch should disable dispatch",
-                        () -> !MtnLogicBridge.isDispatchEnabled());
+            if (!hasShadowWorld) {
+                log("te.logic: no 1.7.10 shadow world available (runtimeOnly) -> dispatch/sync checks skip honestly");
+                c.skip("te.logic.dispatch_attempted", "no 1.7.10 shadow world available (runtimeOnly)");
+                c.skip("te.logic.sync_attempted", "no 1.7.10 shadow world available (runtimeOnly)");
             } else {
-                c.checkE("te.logic.dispatch_attempted", "logic dispatch should have been attempted",
-                        () -> MtnLogicBridge.getDispatchAttempted() > 0);
-            }
+                if (breakDispatch) {
+                    c.checkE("te.logic.dispatch_enabled", "breakLogicDispatch should disable dispatch",
+                            () -> !MtnLogicBridge.isDispatchEnabled());
+                } else {
+                    c.checkE("te.logic.dispatch_attempted", "logic dispatch should have been attempted",
+                            () -> MtnLogicBridge.getDispatchAttempted() > 0);
+                }
 
-            if (breakSync) {
-                c.checkE("te.logic.sync_enabled", "breakLogicSync should disable sync",
-                        () -> !MtnLogicBridge.isSyncEnabled());
-            } else {
-                c.checkE("te.logic.sync_attempted", "logic sync should have been attempted",
-                        () -> MtnLogicBridge.getSyncAttempted() > 0);
+                if (breakSync) {
+                    c.checkE("te.logic.sync_enabled", "breakLogicSync should disable sync",
+                            () -> !MtnLogicBridge.isSyncEnabled());
+                } else {
+                    c.checkE("te.logic.sync_attempted", "logic sync should have been attempted",
+                            () -> MtnLogicBridge.getSyncAttempted() > 0);
+                }
             }
 
             log("te.logic: dispatchAttempts=" + MtnLogicBridge.getDispatchAttempted()
@@ -673,326 +700,393 @@ public final class MtnTeChecks {
                     + " syncAttempts=" + MtnLogicBridge.getSyncAttempted()
                     + " syncSucceeded=" + MtnLogicBridge.getSyncSucceeded());
         } else {
-            log("te.logic: SKIPPED (not phantom runtimeOnly/worldDriven mode)");
-            c.checkE("te.logic.mode_skipped", "logic checks require phantom runtimeOnly or worldDriven",
-                    () -> true);
+            log("te.logic: not phantom runtimeOnly/worldDriven mode");
+            c.skip("te.logic.dispatch_attempted", "logic checks require phantom runtimeOnly or worldDriven");
+            c.skip("te.logic.sync_attempted", "logic checks require phantom runtimeOnly or worldDriven");
         }
     }
 
     /**
-     * MTN-LOGIC-002: Test player inventory diff & TE state sync.
-     * Verifies that:
-     * - (te.8.1) sync mechanism is called and respects breakTeStateSync flag
-     * - (te.8.2) proxy BE updates from shadow TE when sync enabled
+     * MTN-LOGIC-002: world-driven TE state sync + real upgrade effect proof.
      * <p>
-     * The test places a proxy block, then simulates an upgrade event (via reflection),
-     * and verifies that the proxy BE's tier updates when sync is enabled.
-     * Note: In runtimeOnly mode, the shadow world may not be available; the test
-     * verifies the sync mechanism is wired up correctly.
+     * Places a proxy IronChest, then (world-driven only) places the real 1.7.10
+     * {@code IronChest:blockironchest} (iron / meta 0 / 54 slots) in the shadow world at the SAME
+     * position and dispatches the real upgrade item {@code IronChest:ironGoldUpgrade} (held as the
+     * 1.21.1 {@code ironchest:irongoldupgrade} stack) through {@link MtnLogicBridge#dispatchOnUse}.
+     * The 1.7.10 {@code TileEntityIronChest.applyUpgradeItem} performs the real upgrade → gold / meta 1 /
+     * 81 slots; {@code MtnProxyBlockEntity.checkAndSyncShadowState} then syncs it to the proxy BE,
+     * and the upgraded state is persisted to the region NBT and reloaded.
+     * <p>
+     * RED hooks:
+     * {@code -Dphantom.breakLogicDispatch=true} → dispatch disabled ({@code te.sync.dispatch_enabled});
+     * {@code -Dphantom.breakLogicSync=true}   → inventory diff disabled ({@code te.sync.sync_enabled});
+     * {@code -Dphantom.breakTeStateSync=true} → proxy BE never updated → {@code tier_updated_after_upgrade}
+     * (and the on-disk state) FAIL.
+     * <p>
+     * Without a shadow world (runtimeOnly) every effect-dependent check skips honestly (never PASS).
      */
     public static void logicSync(MinecraftClient mc, Checker c) {
-        log("===== (te.8) MTN-LOGIC-002: player inventory diff & TE state sync =====");
+        log("===== (te.8) MTN-LOGIC-002: world-driven upgrade effect + TE state sync =====");
         MinecraftServer server = mc.getServer();
         ServerWorld world = server.getOverworld();
 
-        // Only run in phantom mode
         if (Boolean.parseBoolean(System.getProperty("phantom.runtimeOnly", "false"))
                 || Boolean.parseBoolean(System.getProperty("phantom.worldDriven", "false"))) {
 
             Identifier icBlock = Identifier.of("ironchest", "blockironchest");
             Block proxyBlock = Registries.BLOCK.get(icBlock);
 
-            final ServerPlayerEntity[] spRef = { null };
-            final MtnProxyBlockEntity[] beRef = { null };
             final BlockPos[] atRef = { null };
-            final boolean[] ok = { false };
+            final MtnProxyBlockEntity[] beRef = { null };
+            final boolean[] shadowRef = { false };
             final String[] originalTierRef = { null };
-            final String[] shadowTierRef = { null };
-            final boolean[] tierChangedRef = { false };
+            final String[] shadowTierBeforeRef = { null };
+            final int[] shadowSizeBeforeRef = { -1 };
+            final String[] shadowTierAfterRef = { null };
+            final int[] shadowSizeAfterRef = { -1 };
+            final int[] shadowMetaAfterRef = { -1 };
+            final int[] dispatchBeforeRef = { MtnLogicBridge.getDispatchAttempted() };
+            final int[] syncBeforeRef = { MtnLogicBridge.getSyncAttempted() };
+            final NbtCompound[] beCompRef = { null };
 
-            onServer(server, () -> {
+            // ---- Server-thread staging: proxy block + real shadow chest + real upgrade dispatch ----
+            boolean staged = onServer(server, () -> {
                 try {
-                    // Pick surface position
                     final BlockPos pos = pickSurfacePos(world, mc.player.getBlockPos(),
                             (float) Math.toRadians(mc.player.getYaw()), 9, 13);
                     atRef[0] = pos;
 
-                    // Place proxy block
                     world.setBlockState(pos, proxyBlock.getDefaultState(), 3);
                     BlockEntity be = world.getBlockEntity(pos);
-                    if (be == null || !(be instanceof MtnProxyBlockEntity)) {
+                    if (!(be instanceof MtnProxyBlockEntity)) {
                         log("te.sync: SKIPPED (no MtnProxyBlockEntity at " + pos + ")");
-                        ok[0] = false;
                         return false;
                     }
                     MtnProxyBlockEntity proxyBe = (MtnProxyBlockEntity) be;
                     beRef[0] = proxyBe;
 
-                    // Capture original tier for later comparison
                     originalTierRef[0] = proxyBe.getChestTier();
-                    log("te.sync: original tier=" + originalTierRef[0]);
+                    log("te.sync: proxy original tier=" + originalTierRef[0] + " invSize=" + proxyBe.getInvSize());
 
-                    // Populate slot 0 with 5 iron ingots
-                    proxyBe.setStack(0, new net.minecraft.item.ItemStack(net.minecraft.item.Items.IRON_INGOT, 5));
-                    proxyBe.markDirty();
+                    MtnLogicBridge.ensureShadowWorld(example.phantom.PhantomBridge.phantomCL);
+                    shadowRef[0] = MtnLogicBridge.getPhantomWorldServer() != null
+                            && MtnLogicBridge.getPhantomCL() != null;
+                    if (!shadowRef[0]) {
+                        log("te.sync: no 1.7.10 shadow world (runtimeOnly) — no upgrade effect; cleanup proxy");
+                        world.removeBlock(pos, false);
+                        return true;
+                    }
 
-                    // Get player
+                    ClassLoader cl = MtnLogicBridge.getPhantomCL();
+                    Object shadowWorld = MtnLogicBridge.getPhantomWorldServer();
+                    Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+                    Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
+
+                    // Case-insensitive lookup of the real 1.7.10 block (IronChest:blockIronChest).
+                    Object blockReg = blockCl.getField("blockRegistry").get(null);
+                    Object icBlock1710 = null;
+                    Method getKeys = blockReg.getClass().getMethod("getKeys");
+                    Method getObject = blockReg.getClass().getMethod("getObject", Object.class);
+                    Set<?> keys = (Set<?>) getKeys.invoke(blockReg);
+                    for (Object k : keys) {
+                        if (k != null && "ironchest:blockironchest".equalsIgnoreCase(String.valueOf(k))) {
+                            icBlock1710 = getObject.invoke(blockReg, k);
+                            break;
+                        }
+                    }
+                    if (icBlock1710 == null) {
+                        log("te.sync: could not resolve 1.7.10 block IronChest:blockIronChest in shadow registry");
+                        return false;
+                    }
+
+                    // Place the real iron chest in the shadow world at the same position (meta 0).
+                    worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
+                            .invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ(), icBlock1710, 0, 3);
+                    Object shadowTe = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
+                            .invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ());
+                    if (shadowTe == null) {
+                        log("te.sync: shadow TE still null after placing iron chest at " + pos);
+                        return false;
+                    }
+                    Class<?> invCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.IInventory");
+                    shadowSizeBeforeRef[0] = ((Number) invCl.getMethod("getSizeInventory").invoke(shadowTe)).intValue();
+                    int shadowMetaBefore = ((Number) worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class)
+                            .invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ())).intValue();
+                    shadowTierBeforeRef[0] = MtnLogicBridge.resolveShadowTier(shadowTe, shadowMetaBefore, cl);
+                    log("te.sync: shadow iron chest placed: meta=" + shadowMetaBefore + " invSize="
+                            + shadowSizeBeforeRef[0] + " tier=" + shadowTierBeforeRef[0]);
+
+                    // Host player + real 1.21.1 upgrade item in hand (drives the dispatch).
                     ServerPlayerEntity player = server.getPlayerManager().getPlayerList().get(0);
                     if (player == null) {
                         log("te.sync: no player found");
-                        ok[0] = false;
                         return false;
                     }
-                    spRef[0] = player;
-
-                    // Ensure shadow world exists
-                    MtnLogicBridge.ensureShadowWorld(example.phantom.PhantomBridge.phantomCL);
-
-                    // Try to capture shadow TE state
-                    shadowTierRef[0] = null;
-                    boolean hasShadowWorld = MtnLogicBridge.getPhantomWorldServer() != null;
-                    if (hasShadowWorld && PhantomBridge.phantomCL != null) {
-                        try {
-                            Class<?> worldCl = PhantomBridge.phantomCL.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
-                            Object shadowWorld = MtnLogicBridge.getPhantomWorldServer();
-                            Object te = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
-                                    .invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ());
-                            if (te != null) {
-                                try {
-                                    java.lang.reflect.Method getTier = te.getClass().getMethod("getTier");
-                                    Object tier = getTier.invoke(te);
-                                    if (tier != null) {
-                                        shadowTierRef[0] = String.valueOf(tier);
-                                        log("te.sync: shadow TE tier=" + shadowTierRef[0]);
-                                    }
-                                } catch (Exception ignore) {
-                                    // tier field not accessible
-                                }
-                            }
-                        } catch (Throwable t) {
-                            log("te.sync: could not read shadow TE tier: " + t.getMessage());
-                        }
+                    net.minecraft.item.Item upgrade1211 = Registries.ITEM.get(Identifier.of("ironchest", "irongoldupgrade"));
+                    if (upgrade1211 == null) {
+                        log("te.sync: host item ironchest:irongoldupgrade not registered");
+                        return false;
                     }
+                    ItemStack handStack = new ItemStack(upgrade1211);
+                    player.setStackInHand(net.minecraft.util.Hand.MAIN_HAND, handStack.copy());
 
-                    // Trigger dispatch (same as onUse does) — this places the block in the shadow
-                    // world at the same position, so a shadow TE exists there afterwards.
+                    // Real dispatch: resolves the 1.7.10 item case-insensitively (-> IronChest:ironGoldUpgrade)
+                    // and runs ItemChestChanger.onItemUseFirst on the real shadow TE.
                     try {
                         MtnLogicBridge.dispatchOnUse(proxyBlock, player, pos.getX(), pos.getY(), pos.getZ(),
-                                1, 0.5f, 0.5f, 0.5f);
+                                1, 0.5f, 0.5f, 0.5f, handStack);
                     } catch (Throwable t) {
                         log("te.sync: dispatchOnUse threw: " + t.getMessage());
                     }
 
-                    // --- Simulate a tier change (iron -> gold) on the shadow TE ---
-                    // This simulates what would happen if an upgrade item was used. Runs AFTER
-                    // dispatchOnUse so the shadow block/TE exists at `pos`.
-                    tierChangedRef[0] = false;
-                    if (hasShadowWorld && PhantomBridge.phantomCL != null) {
-                        try {
-                            ClassLoader cl = PhantomBridge.phantomCL;
-                            Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
-                            Object phantomWorld = MtnLogicBridge.getPhantomWorldServer();
-                            
-                            // Get the shadow TE at the same position
-                            Object te = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
-                                    .invoke(phantomWorld, pos.getX(), pos.getY(), pos.getZ());
-                            
-                            if (te != null) {
-                                // Try to set chestTier field to "gold" (simulates upgrade)
-                                try {
-                                    java.lang.reflect.Field tierField = te.getClass().getDeclaredField("chestTier");
-                                    tierField.setAccessible(true);
-                                    tierField.set(te, "gold");
-                                    log("te.sync: simulated tier change: " + shadowTierRef[0] + " -> gold on shadow TE");
-                                    tierChangedRef[0] = true;
-                                } catch (NoSuchFieldException e) {
-                                    log("te.sync: shadow TE has no chestTier field (using fallback)");
-                                    try {
-                                        // Fallback: use getTier/setTier methods
-                                        java.lang.reflect.Method getTier = te.getClass().getMethod("getTier");
-                                        Object currentTier = getTier.invoke(te);
-                                        if (currentTier != null) {
-                                            log("te.sync: current tier=" + currentTier);
-                                        }
-                                        // setTier if present
-                                        try {
-                                            java.lang.reflect.Method setTier = te.getClass().getMethod("setTier", String.class);
-                                            setTier.invoke(te, "gold");
-                                            log("te.sync: simulated tier change via setTier: -> gold on shadow TE");
-                                            tierChangedRef[0] = true;
-                                        } catch (NoSuchMethodException ignore) { }
-                                    } catch (Exception e2) {
-                                        log("te.sync: could not simulate tier change (no reflection access)");
-                                    }
-                                }
-                            } else {
-                                // No shadow TE yet: place the IronChest block in the shadow world at `pos`
-                                // so a shadow TE exists there, then retry the tier simulation.
-                                try {
-                                    ClassLoader cl2 = PhantomBridge.phantomCL;
-                                    Class<?> worldCl2 = cl2.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
-                                    Class<?> gameRegCl = cl2.loadClass("mtn.forge_layer.cpw.mods.fml.common.registry.GameRegistry");
-                                    Object block = gameRegCl.getMethod("findBlock", String.class, String.class)
-                                            .invoke(null, "ironchest", "blockironchest");
-                                    if (block != null) {
-                                        worldCl2.getMethod("setBlock", int.class, int.class, int.class,
-                                                cl2.loadClass("mtn.minecraft_layer.net.minecraft.block.Block"),
-                                                int.class, int.class)
-                                                .invoke(phantomWorld, pos.getX(), pos.getY(), pos.getZ(), block, 0, 3);
-                                        log("te.sync: placed block in shadow world at " + pos);
-                                        Object te2 = worldCl2.getMethod("getTileEntity", int.class, int.class, int.class)
-                                                .invoke(phantomWorld, pos.getX(), pos.getY(), pos.getZ());
-                                        if (te2 != null) {
-                                            try {
-                                                java.lang.reflect.Field tierField = te2.getClass().getDeclaredField("chestTier");
-                                                tierField.setAccessible(true);
-                                                tierField.set(te2, "gold");
-                                                log("te.sync: simulated tier change: " + shadowTierRef[0] + " -> gold on shadow TE (placed block)");
-                                                tierChangedRef[0] = true;
-                                            } catch (NoSuchFieldException ignore2) {
-                                                try {
-                                                    java.lang.reflect.Method setTier = te2.getClass().getMethod("setTier", String.class);
-                                                    setTier.invoke(te2, "gold");
-                                                    log("te.sync: simulated tier change via setTier: -> gold on shadow TE (placed block)");
-                                                    tierChangedRef[0] = true;
-                                                } catch (NoSuchMethodException ignore3) { }
-                                            }
-                                        } else {
-                                            log("te.sync: shadow TE still null at " + pos + " after block placement");
-                                        }
-                                    } else {
-                                        log("te.sync: could not resolve ironchest:blockironchest in shadow world");
-                                    }
-                                } catch (Throwable t) {
-                                    log("te.sync: shadow block placement threw: " + t.getMessage());
-                                }
-                            }
-                        } catch (Throwable t) {
-                            log("te.sync: simulate tier change threw: " + t.getMessage());
-                        }
+                    // Snapshot shadow TE AFTER the upgrade.
+                    Object teAfter = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
+                            .invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ());
+                    if (teAfter != null) {
+                        shadowMetaAfterRef[0] = ((Number) worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class)
+                                .invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ())).intValue();
+                        shadowSizeAfterRef[0] = ((Number) invCl.getMethod("getSizeInventory").invoke(teAfter)).intValue();
+                        shadowTierAfterRef[0] = MtnLogicBridge.resolveShadowTier(teAfter, shadowMetaAfterRef[0], cl);
+                        log("te.sync: shadow TE AFTER upgrade: meta=" + shadowMetaAfterRef[0] + " invSize="
+                                + shadowSizeAfterRef[0] + " tier=" + shadowTierAfterRef[0]);
                     }
 
-                    // Trigger sync (simulates item transfer after block activation)
-                    try {
-                        java.util.List<Object> items1710 = java.util.Collections.singletonList(null);
-                        MtnLogicBridge.syncInventory(proxyBlock, items1710, pos.getX(), pos.getY(), pos.getZ());
-                    } catch (Throwable t) {
-                        log("te.sync: syncInventory threw: " + t.getMessage());
-                    }
-
-                    // Trigger explicit state sync (MTN-LOGIC-002)
+                    // Explicit sync (attempt counter + log) then actually apply the shadow state to the proxy BE.
                     try {
                         MtnLogicBridge.syncStateToProxy(proxyBlock, pos.getX(), pos.getY(), pos.getZ());
                     } catch (Throwable t) {
                         log("te.sync: syncStateToProxy threw: " + t.getMessage());
                     }
+                    boolean changed = proxyBe.checkAndSyncShadowState();
+                    log("te.sync: checkAndSyncShadowState changed=" + changed + " -> proxy tier="
+                            + proxyBe.getChestTier() + " invSize=" + proxyBe.getInvSize() + " size()=" + proxyBe.size());
 
-                    // Small tick to allow proxy BE to process changes via checkAndSyncShadowState
-                    server.execute(() -> {
-                        try {
-                            ClassLoader cl = PhantomBridge.phantomCL;
-                            if (cl != null) {
-                                // Trigger a few ticks for the proxy BE to pick up changes
-                                for (int i = 0; i < 3; i++) {
-                                    MtnProxyBlockEntity.tick(world, pos, world.getBlockState(pos), proxyBe);
-                                }
-                            }
-                        } catch (Throwable t) {
-                            log("te.sync: tick threw: " + t.getMessage());
-                        }
-                    });
-
-                    // Cleanup
-                    world.removeBlock(pos, false);
-                    ok[0] = true;
+                    // Stage contents AFTER the upgrade (a resize resets the inventory to empty).
+                    proxyBe.setStack(0, new ItemStack(Items.IRON_INGOT, 5));
+                    ItemStack tagged2 = new ItemStack(Items.IRON_INGOT, 2);
+                    NbtCompound custom = new NbtCompound();
+                    custom.putString("owner", "MTN");
+                    custom.putInt("tier", 3);
+                    tagged2.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(custom));
+                    proxyBe.setStack(1, tagged2);
+                    proxyBe.markDirty();
+                    log("te.sync: staged slot0=" + describe(proxyBe.getStack(0)) + " slot1=" + describe(proxyBe.getStack(1)));
                     return true;
                 } catch (Throwable t) {
-                    log("te.sync: onServer threw: " + t.getMessage());
-                    ok[0] = false;
+                    log("te.sync: stage threw: " + t.getMessage());
                     return false;
                 }
             });
 
-            // Check results (off-thread, after onServer completes)
-            if (ok[0]) {
-                log("te.sync: placed block and dispatched at " + (atRef[0] != null ? atRef[0] : "unknown"));
-            } else {
-                log("te.sync: placement failed at " + (atRef[0] != null ? atRef[0] : "unknown"));
-                c.checkE("te.sync.be_created", "MtnProxyBlockEntity not created at " +
-                        (atRef[0] != null ? atRef[0] : "unknown"),
-                        () -> false);
+            // ---- Off-thread assertions ----
+            if (!staged) {
+                log("te.sync: staging failed at " + (atRef[0] != null ? atRef[0] : "unknown"));
+                c.checkE("te.sync.be_created", "MtnProxyBlockEntity not created / staged at " +
+                        (atRef[0] != null ? atRef[0] : "unknown"), () -> false);
+                final BlockPos cleanupAt = atRef[0];
+                if (cleanupAt != null) {
+                    try {
+                        onServer(server, () -> {
+                            try {
+                                if (world.getBlockState(cleanupAt).getBlock() == proxyBlock) {
+                                    world.setBlockState(cleanupAt, Blocks.AIR.getDefaultState(), 3);
+                                }
+                            } catch (Throwable ignore) { }
+                            return true;
+                        });
+                    } catch (Throwable ignore) { }
+                }
                 return;
             }
+            c.checkE("te.sync.be_created",
+                    "MtnProxyBlockEntity not created (with 54 invSize) when the IronChest proxy was placed",
+                    () -> beRef[0] != null && beRef[0].getInvSize() >= 54);
 
-            // Check that dispatch was attempted (RED proof)
             boolean breakDispatch = "true".equalsIgnoreCase(System.getProperty("phantom.breakLogicDispatch", "false"));
             boolean breakSync = "true".equalsIgnoreCase(System.getProperty("phantom.breakLogicSync", "false"));
             boolean breakTeStateSync = "true".equalsIgnoreCase(System.getProperty("phantom.breakTeStateSync", "false"));
+            boolean hasShadowWorld = shadowRef[0];
 
-            if (breakDispatch) {
-                c.checkE("te.sync.dispatch_enabled", "breakLogicDispatch should disable dispatch",
-                        () -> !MtnLogicBridge.isDispatchEnabled());
+            if (!hasShadowWorld) {
+                // runtimeOnly: the world-driven effect cannot be proven; skip honestly (never PASS).
+                log("te.sync: no shadow world (runtimeOnly) -> effect checks skip honestly");
+                c.skip("te.sync.shadow_chest_placed", "no 1.7.10 shadow world available (runtimeOnly)");
+                c.skip("te.sync.tier_updated_after_upgrade", "no 1.7.10 shadow world available (runtimeOnly)");
+                c.skip("te.sync.upgrade_persistence_on_disk", "no 1.7.10 shadow world available (runtimeOnly)");
+                c.skip("te.sync.upgrade_reload_from_saved_nbt", "no 1.7.10 shadow world available (runtimeOnly)");
             } else {
-                c.checkE("te.sync.dispatch_attempted", "logic dispatch should have been attempted",
-                        () -> MtnLogicBridge.getDispatchAttempted() > 0);
-            }
+                if (breakDispatch) {
+                    c.checkE("te.sync.dispatch_enabled", "breakLogicDispatch should disable dispatch",
+                            () -> !MtnLogicBridge.isDispatchEnabled());
+                } else {
+                    c.checkE("te.sync.dispatch_attempted", "logic dispatch should have been attempted",
+                            () -> MtnLogicBridge.getDispatchAttempted() > dispatchBeforeRef[0]);
+                }
 
-            if (breakSync) {
-                c.checkE("te.sync.sync_enabled", "breakLogicSync should disable sync",
-                        () -> !MtnLogicBridge.isSyncEnabled());
-            } else {
-                c.checkE("te.sync.sync_attempted", "logic sync should have been attempted",
-                        () -> MtnLogicBridge.getSyncAttempted() > 0);
-            }
+                if (breakSync) {
+                    c.checkE("te.sync.sync_enabled", "breakLogicSync should disable sync",
+                            () -> !MtnLogicBridge.isSyncEnabled());
+                } else {
+                    c.checkE("te.sync.sync_attempted", "logic sync should have been attempted",
+                            () -> MtnLogicBridge.getSyncAttempted() > syncBeforeRef[0]);
+                }
 
-            // --- Effect check (RED->GREEN proof): te.sync.tier_updated_after_upgrade ---
-            // Asserts that after simulating an upgrade (tier change on the shadow TE) + dispatch
-            // + syncStateToProxy + tick sync, the proxy BE tier actually changed.
-            //   GREEN (sync enabled):   tier changed      -> PASS
-            //   RED   (breakTeStateSync): sync disabled -> tier NOT changed -> FAIL
-            c.checkE("te.sync.tier_updated_after_upgrade",
-                    "proxy BE tier was NOT updated after upgrade although state sync is enabled "
-                    + "(GREEN; sync not applied to proxy BE), OR proxy BE tier WAS updated although "
-                    + "state sync is disabled (RED; breakTeStateSync not respected)",
-                    () -> {
-                        if (beRef[0] == null) return false;
-                        if (!tierChangedRef[0]) {
-                            // No shadow TE tier change could be simulated (e.g. no shadow world in
-                            // runtimeOnly mode) -> nothing to assert about the effect; skip.
-                            log("te.sync: effect check SKIPPED (no shadow TE tier change simulated)");
-                            return true;
-                        }
-                        String current = beRef[0].getChestTier();
-                        String original = originalTierRef[0];
-                        boolean updated = original != null && !original.equals(current);
-                        log("te.sync: effect tier_updated_after_upgrade original=" + original
-                                + " current=" + current + " updated=" + updated
-                                + " breakTeStateSync=" + breakTeStateSync);
-                        return updated;
-                    });
+                c.checkE("te.sync.shadow_chest_placed",
+                        "real 1.7.10 iron chest was not present at the proxy position as a 54-slot 'iron' shadow TE",
+                        () -> shadowSizeBeforeRef[0] == 54 && "iron".equals(shadowTierBeforeRef[0]));
 
-            // Check persistence only when sync was enabled (no state to persist if breakTeStateSync=true)
-            if (!breakTeStateSync) {
-                c.checkE("te.sync.persistence",
-                        "proxy BE did not survive chunk save/reload with updated state",
+                // The effect check — a REAL, world-driven assertion (never skipped when the shadow world exists).
+                c.checkE("te.sync.tier_updated_after_upgrade",
+                        "the proxy IronChest did not upgrade to gold/81 after the real 1.7.10 ironGoldUpgrade "
+                        + "was applied in the shadow world, or state sync (-Dphantom.breakTeStateSync) was not respected",
+                        () -> {
+                            if (beRef[0] == null) return false;
+                            boolean shadowUpgraded = "gold".equals(shadowTierAfterRef[0])
+                                    && shadowSizeAfterRef[0] == 81
+                                    && !"gold".equals(shadowTierBeforeRef[0]);
+                            boolean proxyUpgraded = beRef[0].getChestTier() != null
+                                    && beRef[0].getChestTier().equals("gold")
+                                    && beRef[0].getInvSize() == 81
+                                    && beRef[0].size() == 81;
+                            boolean stateSyncOn = !breakTeStateSync;
+                            boolean result = shadowUpgraded && proxyUpgraded && stateSyncOn;
+                            log("te.sync: tier_updated original=" + originalTierRef[0]
+                                    + " shadowBefore=" + shadowTierBeforeRef[0] + "/" + shadowSizeBeforeRef[0]
+                                    + " shadowAfter=" + shadowTierAfterRef[0] + "/" + shadowSizeAfterRef[0]
+                                    + "/meta=" + shadowMetaAfterRef[0]
+                                    + " proxy=" + beRef[0].getChestTier() + "/" + beRef[0].getInvSize()
+                                    + "/" + beRef[0].size()
+                                    + " breakTeStateSync=" + breakTeStateSync + " -> " + result);
+                            return result;
+                        });
+
+                c.checkE("te.sync.upgrade_persistence_on_disk",
+                        "the upgraded proxy BE (gold/81) was not persisted to the on-disk region NBT "
+                        + "(MtnChestTier=gold, MtnInvSize=81) with the staged items",
                         () -> {
                             if (beRef[0] == null || atRef[0] == null) return false;
-                            // Save the world
-                            MtnTeChecks.persistence(mc, c);
-                            return true;
+                            CountDownLatch latch = new CountDownLatch(1);
+                            AtomicBoolean saved = new AtomicBoolean(false);
+                            AtomicBoolean threw = new AtomicBoolean(false);
+                            server.execute(() -> {
+                                try {
+                                    saved.set(server.saveAll(false, true, false));
+                                } catch (Throwable t) {
+                                    threw.set(true);
+                                } finally {
+                                    latch.countDown();
+                                }
+                            });
+                            boolean done;
+                            try {
+                                done = latch.await(90, TimeUnit.SECONDS);
+                            } catch (InterruptedException ie) {
+                                Thread.currentThread().interrupt();
+                                done = false;
+                            }
+                            log("te.sync: saveAll done=" + done + " saved=" + saved.get() + " threw=" + threw.get());
+                            if (!done || !saved.get() || threw.get()) return false;
+
+                            Path root = server.getSavePath(WorldSavePath.ROOT);
+                            int cx = atRef[0].getX() >> 4;
+                            int cz = atRef[0].getZ() >> 4;
+                            int rx = cx >> 5;
+                            int rz = cz >> 5;
+                            Path region = root.resolve("region").resolve("r." + rx + "." + rz + ".mca");
+                            if (!Files.isRegularFile(region)) {
+                                log("te.sync: region absent " + region);
+                                return false;
+                            }
+                            NbtCompound chunk = readChunkNbt(region, cx & 31, cz & 31);
+                            if (chunk == null) return false;
+                            NbtList bes = chunk.getList("block_entities", NbtElement.COMPOUND_TYPE);
+                            for (int i = 0; i < bes.size(); i++) {
+                                NbtCompound bc = bes.getCompound(i);
+                                if ("phantom:te_proxy".equals(bc.getString("id"))
+                                        && bc.getInt("x") == atRef[0].getX()
+                                        && bc.getInt("y") == atRef[0].getY()
+                                        && bc.getInt("z") == atRef[0].getZ()) {
+                                    beCompRef[0] = bc;
+                                    break;
+                                }
+                            }
+                            NbtCompound bc = beCompRef[0];
+                            if (bc == null) {
+                                log("te.sync: proxy BE compound not found on disk");
+                                return false;
+                            }
+                            String tier = bc.getString("MtnChestTier");
+                            int invSize = bc.getInt("MtnInvSize");
+                            String src = bc.getString("MtnTeSource");
+                            NbtList items = bc.getList("Items", NbtElement.COMPOUND_TYPE);
+                            NbtCompound s0 = itemAtSlot(items, 0);
+                            NbtCompound s1 = itemAtSlot(items, 1);
+                            log("te.sync: on-disk MtnChestTier=" + tier + " MtnInvSize=" + invSize
+                                    + " MtnTeSource=" + src + " Items.size=" + items.size());
+                            boolean ok = "gold".equals(tier) && invSize == 81 && src != null && !src.isEmpty()
+                                    && s0 != null && "minecraft:iron_ingot".equals(s0.getString("id")) && itemCount(s0) == 5
+                                    && s1 != null && "minecraft:iron_ingot".equals(s1.getString("id")) && itemCount(s1) == 2
+                                    && isTaggedNbt(customOfItem(s1));
+                            log("te.sync: on-disk s0=" + (s0 == null ? "null" : s0) + " s1=" + (s1 == null ? "null" : s1)
+                                    + " -> " + ok);
+                            return ok;
                         });
-            } else {
-                log("te.sync: persistence SKIPPED (breakTeStateSync=true, no state updated)");
+
+                c.checkE("te.sync.upgrade_reload_from_saved_nbt",
+                        "a fresh BlockEntity.createFromNbt of the saved upgraded BE is not gold/81 with the staged items",
+                        () -> onServer(server, () -> {
+                            if (beCompRef[0] == null || atRef[0] == null) return false;
+                            BlockState state = world.getBlockState(atRef[0]);
+                            BlockEntity fresh = BlockEntity.createFromNbt(atRef[0], state, beCompRef[0].copy(),
+                                    world.getRegistryManager());
+                            if (!(fresh instanceof MtnProxyBlockEntity)) return false;
+                            MtnProxyBlockEntity p = (MtnProxyBlockEntity) fresh;
+                            log("te.sync: fresh from saved NBT tier=" + p.getChestTier() + " invSize=" + p.getInvSize()
+                                    + " size=" + p.size() + " slot0=" + describe(p.getStack(0)) + " slot1=" + describe(p.getStack(1)));
+                            return "gold".equals(p.getChestTier()) && p.getInvSize() == 81 && p.size() == 81
+                                    && p.getStack(0).getCount() == 5
+                                    && "minecraft:iron_ingot".equals(Registries.ITEM.getId(p.getStack(0).getItem()).toString())
+                                    && p.getStack(1).getCount() == 2 && isTagged(p.getStack(1));
+                        }));
             }
+
+            c.checkE("te.sync.cleanup",
+                    "could not remove the test proxy block (and the shadow TE) after the upgrade-sync check",
+                    () -> onServer(server, () -> {
+                        beRef[0] = null;
+                        BlockPos at = atRef[0];
+                        if (at == null) return true;
+                        world.setBlockState(at, Blocks.AIR.getDefaultState(), 3);
+                        boolean hostClean = world.getBlockState(at).isAir() && world.getBlockEntity(at) == null;
+                        boolean shadowClean = true;
+                        if (shadowRef[0]) {
+                            try {
+                                ClassLoader cl = MtnLogicBridge.getPhantomCL();
+                                Object shadowWorld = MtnLogicBridge.getPhantomWorldServer();
+                                Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+                                worldCl.getMethod("setBlockToAir", int.class, int.class, int.class)
+                                        .invoke(shadowWorld, at.getX(), at.getY(), at.getZ());
+                                Object te = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
+                                        .invoke(shadowWorld, at.getX(), at.getY(), at.getZ());
+                                shadowClean = te == null;
+                            } catch (Throwable t) {
+                                shadowClean = false;
+                            }
+                        }
+                        log("te.sync: cleanup at " + at + " hostAir=" + world.getBlockState(at).isAir()
+                                + " shadowClean=" + shadowClean);
+                        return hostClean && shadowClean;
+                    }));
 
             log("te.sync: dispatchAttempts=" + MtnLogicBridge.getDispatchAttempted()
                     + " succeeded=" + MtnLogicBridge.getDispatchSucceeded()
                     + " syncAttempts=" + MtnLogicBridge.getSyncAttempted()
                     + " syncSucceeded=" + MtnLogicBridge.getSyncSucceeded());
         } else {
-            log("te.sync: SKIPPED (not phantom runtimeOnly/worldDriven mode)");
-            c.checkE("te.sync.mode_skipped", "sync checks require phantom runtimeOnly or worldDriven",
-                    () -> true);
+            log("te.sync: not phantom runtimeOnly/worldDriven mode");
+            c.skip("te.sync.tier_updated_after_upgrade", "sync checks require phantom runtimeOnly or worldDriven");
+            c.skip("te.sync.upgrade_persistence_on_disk", "sync checks require phantom runtimeOnly or worldDriven");
+            c.skip("te.sync.upgrade_reload_from_saved_nbt", "sync checks require phantom runtimeOnly or worldDriven");
         }
     }
 
