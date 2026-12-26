@@ -2825,7 +2825,9 @@ public class PhantomBridge implements ModInitializer {
                                     + ((MtnProxyBlock) proxy).getInvSize() + " teSource=" + teSrc
                                     + " chestTier='" + ((MtnProxyBlock) proxy).getChestTier() + "'");
                         } else {
-                            proxy = new Block(bs);
+                            // non-TE bridged block: still an MtnProxyBlock (invSize 0 -> no proxy BE,
+                            // but SUBTASK-3 onStateReplaced drop bridging still applies)
+                            proxy = new MtnProxyBlock(bs, 0, "");
                         }
                         Registry.register(Registries.BLOCK, pid, proxy);
                         // MTN-MORE-TESTS-001 (gap 1): every bridged 1.7.10 block gets a 1.21.1 BockItem

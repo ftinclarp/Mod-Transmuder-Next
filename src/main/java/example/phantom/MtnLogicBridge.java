@@ -788,6 +788,115 @@ public final class MtnLogicBridge {
         return drops1211;
     }
 
+    // ================================================================== SUBTASK 3: drops
+
+    /** Redisable via {@code -Dphantom.breakDrops=true} (RED hook, checked at class load). */
+    private static volatile AtomicBoolean breakEnabled = new AtomicBoolean(
+            !"true".equalsIgnoreCase(System.getProperty("phantom.breakDrops", "false")));
+
+    /** Observable for the selftest: 1.7.10 drop IDs observed on the last proxy break, TE contents
+     *  dropped, and 1.21.1 stacks spawned (generic id lists, no per-mod hardcode). */
+    private static volatile java.util.List<String> lastDrop1710Ids = new java.util.ArrayList<>();
+    private static volatile int lastTeContentsDropped = 0;
+    private static volatile int lastSpawned1211 = 0;
+    public static java.util.List<String> lastDrop1710Ids() { return lastDrop1710Ids; }
+    public static int lastTeContentsDropped() { return lastTeContentsDropped; }
+    public static int lastSpawned1211() { return lastSpawned1211; }
+
+    /**
+     * SUBTASK 3 (drops): 1.21.1 proxy block {@code onStateReplaced} handler. Spawns the same items
+     * the 1.7.10 world would drop and clears the proxy TE so no ghost inventory survives.
+     * <ul>
+     *   <li>TE-bridged: the proxy BE inventory is the live mirror of the 1.7.10 TE contents
+     *       (real IronChest import) — drop those 1.21.1 stacks, then clear the BE.</li>
+     *   <li>Block-item drops come from the real 1.7.10 {@code Block.getDrops} on the driven shadow
+     *       world via {@link #dispatchOnBreak}, converted with the existing {@link MtnNbtBridge#stackTo1211}
+     *       converter (preserves count/damage/NBT).</li>
+     *   <li>Vanilla duplicates are disabled by {@code MtnProxyBlock.getDroppedStacks()} returning
+     *       empty, so the observed items are exactly the bridged drops.</li>
+     * </ul>
+     * RED: {@code -Dphantom.breakDrops=true} disables spawning (the drops effect check FAILs).
+     */
+    public static void handleProxyBreak(Object proxyBlock, net.minecraft.world.World world,
+                                        net.minecraft.util.math.BlockPos pos) {
+        lastDrop1710Ids = new java.util.ArrayList<>();
+        lastTeContentsDropped = 0;
+        lastSpawned1211 = 0;
+        if (!breakEnabled.get()) {
+            LOG.warn("phantom.drops: BREAK-PROOF (-Dphantom.breakDrops=true) — no 1.7.10 drops spawned at " + pos);
+            // still clear the proxy BE so there is no ghost inventory, even under the RED hook
+            net.minecraft.block.entity.BlockEntity be = world.getBlockEntity(pos);
+            if (be instanceof MtnProxyBlockEntity mb) { mb.clear(); mb.markDirty(); }
+            world.removeBlockEntity(pos);
+            return;
+        }
+        try {
+            java.util.List<net.minecraft.item.ItemStack> toSpawn = new java.util.ArrayList<>();
+            // 1) TE contents: proxy BE inventory (live mirror of the 1.7.10 TE) -> spawn + clear
+            net.minecraft.block.entity.BlockEntity te = world.getBlockEntity(pos);
+            if (te instanceof MtnProxyBlockEntity mb) {
+                for (int i = 0; i < mb.size(); i++) {
+                    net.minecraft.item.ItemStack s = mb.getStack(i);
+                    if (!s.isEmpty()) { toSpawn.add(s.copy()); }
+                }
+                lastTeContentsDropped = toSpawn.size();
+                mb.clear();
+                mb.markDirty();
+                LOG.info("phantom.drops: proxy TE contents captured at " + pos + " -> " + lastTeContentsDropped + " stack(s), BE cleared");
+            }
+            // 2) 1.7.10 block-item drops: real getDrops on the shadow world (metadata from the TE,
+            //    othewise 0), converted through the existing converter
+            int metadata = te instanceof MtnProxyBlockEntity mb2 ? proxyMetadataOf(mb2) : 0;
+            java.util.List<Object> drops17 = dispatchOnBreak(proxyBlock, pos.getX(), pos.getY(), pos.getZ(), metadata, 0);
+            for (Object d : drops17) {
+                try {
+                    lastDrop1710Ids.add(describeItemId1710(d));
+                    net.minecraft.item.ItemStack h = MtnNbtBridge.stackTo1211(d);
+                    if (!h.isEmpty()) toSpawn.add(h);
+                } catch (Throwable t) {
+                    LOG.warn("phantom.drops: drop conversion failed (swallowed): " + t.getMessage());
+                }
+            }
+            LOG.info("phantom.drops: 1.7.10 getDrops list at " + pos + " = " + lastDrop1710Ids
+                    + " (metadata=" + metadata + "); converted+TE total " + toSpawn.size() + " stack(s)");
+            // 3) remove the proxy BE now (no ghost inventory; persists as absent on next save)
+            world.removeBlockEntity(pos);
+            // 4) spawn as 1.21.1 item entities at the broken position (no vanilla duplicate: see MtnProxyBlock)
+            for (net.minecraft.item.ItemStack s : toSpawn) {
+                net.minecraft.util.ItemScatterer.spawn(world, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, s);
+            }
+            lastSpawned1211 = toSpawn.size();
+        } catch (Throwable t) {
+            LOG.warn("phantom.drops: handleProxyBreak failed at " + pos + ": " + t.getMessage()
+                    + " (drops skipped; proxy state may still break)");
+        }
+    }
+
+    /** 1.7.10 metadata for a proxy TE: best-effort from the stored chest tier/source, else 0. */
+    private static int proxyMetadataOf(MtnProxyBlockEntity mb) {
+        try {
+            String tier = mb.getChestTier();
+            if (tier != null && !tier.isEmpty()) {
+                return Integer.parseInt(tier.replaceAll("[^0-9]", ""), 10);
+            }
+        } catch (Throwable ignore) { }
+        return 0;
+    }
+
+    /** Describe a 1.7.10 ItemStack drop by its item registry id (generic). */
+    private static String describeItemId1710(Object stack1710) {
+        try {
+            ClassLoader cl = phantomCL;
+            if (cl == null) return "?";
+            Class<?> ic = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
+            Object item = ic.getMethod("getItem").invoke(stack1710);
+            String uni = (String) item.getClass().getMethod("getUnlocalizedName").invoke(item);
+            return uni == null ? "?" : uni.replaceFirst("^tile\\.|^item\\.", "");
+        } catch (Throwable t) {
+            return "?";
+        }
+    }
+
     /**
      * Dispatch 1.7.10 TE updateEntity call during tick.
      * Called from {@code MtnProxyBlockEntity.tick} on the server side.

@@ -341,6 +341,10 @@ public final class PhantomSelftest implements ClientModInitializer {
         //        changes inventory and TE state, and that RED proofs work.
         MtnTeChecks.logicSync(mc, CHECKER);
 
+        // (te.9) SUBTASK 3: 1.7.10 break drops -> 1.21.1 (TE-bridged iron chest + non-TE myblock),
+        //        proxy TE cleared, no ghost. RED: -Dphantom.breakDrops=true.
+        MtnTeChecks.drops(mc, CHECKER);
+
         // (v.) MTN-VISUAL-001: bridged localization + generated runtime-pack assets are RESOLVED, not
         // raw class/ids, and the pack is registered. RED: -Dphantom.breakLang / -Dphantom.breakAssets.
         LOG.info("phantom.selftest: ===== assert (v) localized names + generated assets =====");

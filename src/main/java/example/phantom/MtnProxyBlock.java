@@ -32,6 +32,8 @@ import net.minecraft.world.BlockView;
 import net.minecraft.world.World;import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.List;
+
 /**
  * MTN-TE-BRIDGE-001: 1.21.1 proxy block for a bridged 1.7.10 block that had a tile entity.
  * <p>Implements {@link BlockEntityProvider} so the chunk creates an {@link MtnProxyBlockEntity}
@@ -52,6 +54,7 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
     private final int invSize;
     private final String teSource;
     private final String chestTier;
+    private final boolean hasInventory;   // false for bridged non-TE blocks (no BE, drops still bridged)
     /** MTN-RENDER-002: captured 1.7.10 block bounds {minX,maxX,minY,maxY,minZ,maxZ} (1/16-scale,
      *  0..1 range; full cube when capture unavailable). */
     private final float[] bounds;
@@ -66,6 +69,7 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
 
     public MtnProxyBlock(AbstractBlock.Settings settings, int invSize, String teSource, String chestTier, float[] bounds) {
         super(settings);
+        this.hasInventory = invSize > 0;   // keep raw before clamping: 0 (non-TE) -> no BE
         this.invSize = MtnProxyBlockEntity.clampSize(invSize);
         this.teSource = teSource == null ? "" : teSource;
         this.chestTier = chestTier == null ? "" : chestTier;
@@ -125,6 +129,7 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
 
     @Override
     public BlockEntity createBlockEntity(BlockPos pos, BlockState state) {
+        if (!hasInventory) return null;   // non-TE bridged blocks: no proxy BE, drops handled in onStateReplaced
         BlockEntityType<?> type = PhantomBridge.teProxyBlockEntityType();
         if (type == null) {
             LOG.error("phantom.te: createBlockEntity called before te_proxy BlockEntityType was registered at " + pos);
@@ -147,6 +152,28 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
         BlockEntity be = world.getBlockEntity(pos);
         if (be instanceof MtnProxyBlockEntity proxy) return proxy.onSyncedBlockEvent(type, data);
         return super.onSyncedBlockEvent(state, world, pos, type, data);
+    }
+
+    /** SUBTASK 3 (drops): when the proxy block is actually removed (not a moved/state swap),
+     *  spawn the 1.7.10-faithful drops and clear the proxy TE. Generic; RED: -Dphantom.breakDrops. */
+    @Override
+    protected void onStateReplaced(BlockState state, World world, BlockPos pos, BlockState newState, boolean moved) {
+        if (!moved && !world.isClient() && !state.isAir() && !state.isOf(newState.getBlock())) {
+            try {
+                MtnLogicBridge.handleProxyBreak(this, world, pos);
+            } catch (Throwable t) {
+                LOG.warn("phantom.drops: onStateReplaced handler failed (swallowed): " + t.getMessage());
+            }
+        }
+        super.onStateReplaced(state, world, pos, newState, moved);
+    }
+
+    /** No vanilla default block drop: the bridged drops are spawned by {@link MtnLogicBridge#handleProxyBreak}
+     *  (avoids duplicates between the 1.7.10 list and 1.21.1 self-drop). */
+    @Override
+    public List<ItemStack> getDroppedStacks(net.minecraft.block.BlockState state,
+                                            net.minecraft.loot.context.LootContextParameterSet.Builder builder) {
+        return List.of();
     }
 
     @Override

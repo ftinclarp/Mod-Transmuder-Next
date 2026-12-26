@@ -191,7 +191,7 @@ tasks.named("runClient", JavaExec) {
                      "breakTeImport", "breakTeOpen", "breakTeSnapshot", "breakTeStateSync",
                      "breakChestTexture", "breakChestRenderer", "breakChestScale", "breakChestFacing",
                  "breakChestLid", "breakChestBounds", "breakChestLight", "breakChestTexturePath",
-                     "breakLogicDispatch", "breakLogicSync"]) {
+                     "breakLogicDispatch", "breakLogicSync", "breakDrops"]) {
         def v = System.getProperty("phantom." + k)
         if (v != null && !v.isEmpty()) pjvm.add("-Dphantom." + k + "=" + v)
     }

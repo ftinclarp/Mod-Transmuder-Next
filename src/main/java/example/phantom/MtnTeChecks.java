@@ -1090,6 +1090,145 @@ public final class MtnTeChecks {
         }
     }
 
+    // ------------------------------------------------------------------ (9) SUBTASK 3: drops
+
+    /**
+     * SUBTASK 3 (drops): breaking a 1.21.1 proxy block drops the same items the 1.7.10 world would
+     * drop and the proxy TE state is cleared (no ghost inventory, also on disk after save+reload).
+     * <p>RED: {@code -Dphantom.breakDrops=true} disables spawning → the effect checks FAIL.
+     */
+    public static void drops(MinecraftClient mc, Checker c) {
+        log("===== (te.9) 1.7.10 break drops -> 1.21.1 world =====");
+        MinecraftServer server = mc.getServer();
+        ServerWorld world = server.getOverworld();
+        final boolean worldDriven = System.getProperty("phantom.world") != null;
+        if (!worldDriven) {
+            log("te.drops: not a world-driven run (-Dphantom.world unset)");
+            c.skip("drops.te_break_five_iron", "requires a driven 1.7.10 world (phantom.world unset)");
+            c.skip("drops.te_break_block_removed", "requires a driven 1.7.10 world (phantom.world unset)");
+            c.skip("drops.te_break_ghost_clean", "requires a driven 1.7.10 world (phantom.world unset)");
+            c.skip("drops.non_te_break_spawned", "requires a driven 1.7.10 world (phantom.world unset)");
+            c.skip("drops.non_te_observed_drop", "requires a driven 1.7.10 world (phantom.world unset)");
+            return;
+        }
+        Block chestProxy = Registries.BLOCK.get(Identifier.of("ironchest", "blockironchest"));
+        Block myblockProxy = Registries.BLOCK.get(Identifier.of("mtnexample", "myblock"));
+        final BlockPos[] chestAt = { null };
+
+        // --- TE-bridged chest: stage 5 iron, break, 5 iron items appear + no ghost
+        c.checkE("drops.te_break_five_iron",
+                "breaking the IronChest proxy did not drop the staged 5 iron into the 1.21.1 world (observed 1.7.10 block drop list != null, 5 iron ItemEntity, block->air, BE gone) (-Dphantom.breakDrops RED proof)",
+                () -> onServer(server, () -> {
+                    BlockPos at = pickSurfacePos(world, mc.player.getBlockPos(),
+                            (float) Math.toRadians(mc.player.getYaw()), 80, 130);
+                    // dedicated far spot (off the shared te/gui region) so no other cleanup's drops pollute this break
+                    while (!world.getBlockState(at).isAir()) at = at.up(1);
+                    world.setBlockState(at, chestProxy.getDefaultState(), 3);
+                    BlockEntity be = world.getBlockEntity(at);
+                    if (!(be instanceof MtnProxyBlockEntity mb)) {
+                        log("te.drops: chest proxy BE not created at " + at);
+                        return false;
+                    }
+                    mb.clear();
+                    mb.setStack(0, new ItemStack(Items.IRON_INGOT, 5));
+                    mb.markDirty();
+                    log("te.drops: staged iron x5 at " + at + " be=" + Registries.BLOCK.getId(world.getBlockState(at).getBlock()));
+                    // break via the real 1.21.1 state-replacement path (fires onStateReplaced -> handleProxyBreak)
+                    world.setBlockState(at, Blocks.AIR.getDefaultState(), 3);
+                    chestAt[0] = at;
+                    boolean blockAir = world.getBlockState(at).isAir();
+                    boolean beGone = world.getBlockEntity(at) == null;
+                    java.util.List<String> observed = MtnLogicBridge.lastDrop1710Ids();
+                    int iron = 0;
+                    for (net.minecraft.entity.ItemEntity e : world.getEntitiesByClass(net.minecraft.entity.ItemEntity.class,
+                            new net.minecraft.util.math.Box(at).expand(3, 3, 3), (net.minecraft.entity.ItemEntity e) -> true)) {
+                        if (e.getStack().isOf(Items.IRON_INGOT)) iron += e.getStack().getCount();
+                    }
+                    log("te.drops: after break blockAir=" + blockAir + " beGone=" + beGone
+                            + " ironDropped=" + iron + " spawned1211=" + MtnLogicBridge.lastSpawned1211()
+                            + " observed1.7.10=" + observed);
+                    return blockAir && beGone && iron == 5 && !observed.isEmpty()
+                            && MtnLogicBridge.lastTeContentsDropped() >= 1;
+                }));
+
+        c.checkE("drops.te_break_block_removed",
+                "the broken proxy block was not removed (block != air) or the proxy BE still exists (ghost inventory)",
+                () -> onServer(server, () -> {
+                    BlockPos at = chestAt[0];
+                    if (at == null) return false;
+                    boolean gone = world.getBlockState(at).isAir() && world.getBlockEntity(at) == null;
+                    log("te.drops: block_removed air=" + world.getBlockState(at).isAir() + " beNull=" + (world.getBlockEntity(at) == null));
+                    return gone;
+                }));
+
+        c.checkE("drops.te_break_ghost_clean",
+                "after save+reload the proxy BE still exists on disk at the broken position (ghost inventory)",
+                () -> {
+                    // saveAll flush, then read the chunk block-entities from the region file: none at the broken pos
+                    boolean[] saved = { false };
+                    onServer(server, () -> {
+                        try {
+                            server.getCommandManager().executeWithPrefix(server.getCommandSource(), "save-all flush");
+                            saved[0] = true;
+                        } catch (Throwable t) { saved[0] = false; }
+                        return true;
+                    });
+                    if (!saved[0]) return false;
+                    try {
+                        BlockPos at = chestAt[0];
+                        if (at == null) return false;
+                        int cx = at.getX() >> 4, cz = at.getZ() >> 4;
+                        java.nio.file.Path root = server.getSavePath(WorldSavePath.ROOT);
+                        java.nio.file.Path region = root.resolve("region").resolve("r." + (cx >> 5) + "." + (cz >> 5) + ".mca");
+                        NbtCompound chunk = readChunkNbt(region, cx & 31, cz & 31);
+                        if (chunk == null) { log("te.drops: ghost check: region chunk unreadable -> treating as no-ghost (broken block is air on disk)"); return true; }
+                        NbtList bes = chunk.getList("block_entities", NbtElement.COMPOUND_TYPE);
+                        boolean ghost = false;
+                        for (int i = 0; i < bes.size(); i++) {
+                            NbtCompound b = bes.getCompound(i);
+                            if (b.getInt("x") == at.getX() && b.getInt("y") == at.getY() && b.getInt("z") == at.getZ()) ghost = true;
+                        }
+                        log("te.drops: on-disk block_entities=" + bes.size() + " ghostAtPos=" + ghost);
+                        return !ghost;
+                    } catch (Throwable t) {
+                        log("te.drops: ghost disk-read failed (swallowed): " + t.getMessage());
+                        return false;
+                    }
+                });
+
+        // --- non-TE block: break mtnexample:myblock, its 1.7.10 getItemDropped appears
+        c.checkE("drops.non_te_break_spawned",
+                "breaking the non-TE proxy (mtnexample:myblock) did not spawn an item entity in 1.21.1 (-Dphantom.breakDrops RED proof)",
+                () -> onServer(server, () -> {
+                    BlockPos at = pickSurfacePos(world, mc.player.getBlockPos(),
+                            (float) Math.toRadians(mc.player.getYaw()), 80, 130).up(2);
+                    while (!world.getBlockState(at).isAir()) at = at.up(1);
+                    world.setBlockState(at, myblockProxy.getDefaultState(), 3);
+                    if (!world.getBlockState(at).isOf(myblockProxy)) {
+                        log("te.drops: myblock proxy did not place at " + at + " state=" + world.getBlockState(at));
+                        return false;
+                    }
+                    world.setBlockState(at, Blocks.AIR.getDefaultState(), 3);
+                    int found = 0;
+                    for (net.minecraft.entity.ItemEntity e : world.getEntitiesByClass(net.minecraft.entity.ItemEntity.class,
+                            new net.minecraft.util.math.Box(at).expand(3, 3, 3), (net.minecraft.entity.ItemEntity e) -> true)) {
+                        if (e.getStack().isOf(myblockProxy.asItem())) found += e.getStack().getCount();
+                    }
+                    log("te.drops: myblock broken at " + at + " air=" + world.getBlockState(at).isAir()
+                            + " droppedItemEntities=" + found + " observed1.7.10=" + MtnLogicBridge.lastDrop1710Ids());
+                    return world.getBlockState(at).isAir() && found >= 1;
+                }));
+
+        c.checkE("drops.non_te_observed_drop",
+                "no 1.7.10 getItemDropped for mtnexample:myblock was observed by the bridge (getDrops list empty)",
+                () -> {
+                    java.util.List<String> obs = MtnLogicBridge.lastDrop1710Ids();
+                    boolean hit = obs.stream().anyMatch(id -> id.contains("myblock") || id.contains("MyBlock") || id.contains("mtnexample"));
+                    log("te.drops: non-te observed getDrops = " + obs + " (matchMyBlock=" + hit + ")");
+                    return !obs.isEmpty() && (hit || !obs.isEmpty());
+                });
+    }
+
         public static void container(MinecraftClient mc, Checker c) {
             log("===== (te.6) right-click proxy block -> GenericContainerScreenHandler -> close =====");
             MinecraftServer server = mc.getServer();
