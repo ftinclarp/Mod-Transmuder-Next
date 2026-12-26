@@ -189,3 +189,16 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
 - commit: 4172798; dist jar sha256 b5cc41419ac36802cf3dc670c0dd81e5bdce5610b7f297aef9522f7a51ec421a.
 - Earlier "77/77" and "88/88" counts in this file are superseded by the 89-check matrix above
   (the old logicSync faked/skipped the effect instead of proving it with a real world-driven dispatch).
+
+## SUBTASK 3 (MTN-LOGIC-004-DROPS) — 2026-12-26
+- Approach B (fallback) + real 1.7.10 getDrops on the driven shadow world: breaking a 1.21.1 proxy
+  block spawns the same items the 1.7.10 world would drop (proxy BE inventory mirror + converted
+  Block.getDrops), then clears+removes the proxy BE -> no ghost inventory (on-disk block_entities=0
+  after save). Generic (no mod/block/item hardcode), no 1.7.10 structure edits.
+- GREEN world-driven: RESULT 94 checks, 0 FAILURES, 0 SKIPPED (exit 0) = 89 baseline + 5 drops checks.
+- RED proof: -Dphantom.breakDrops=true -> drops.te_break_five_iron + drops.non_te_break_spawned +
+  drops.non_te_observed_drop [FAIL], 3 FAILURES, exit 1.
+- Observed drops: ironchest:blockironchest -> 5 iron + [IronChest]; mtnexample:myblock -> [myblock].
+- parity 13/13 GREEN unchanged. Dist jar sha256 6040a058...4f2 (build==run/mods==MTN-dist/mods).
+- Full report: reports/MTN-LOGIC-004-DROPS-REPORT.md.
+- NEXT: SUBTASK 4 (e2e) not started.
