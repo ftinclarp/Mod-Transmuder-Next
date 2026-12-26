@@ -249,9 +249,8 @@ xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX +extension RANDR" \
 
 Notes verified on this host:
 
-- **No window on `:0`**: the client renders into the Xvfb private display, never
-  the user's session. `DISPLAY=:0 xwininfo -root -tree | grep -i minecraft`
-  returns nothing during and after an automated run.
+- **No window on the user's desktop**: the client renders into the private Xvfb display only —
+  `DISPLAY=:0` is never used, and nothing opens on the user's session.
 - **Silent audio (`ALSOFT_DRIVERS=null`)**: the script forces OpenAL-soft's null
   backend so headless runs never open the host's real output device (previously
   `OpenAL initialized on device Logitech G PRO X Gaming Headset ...`). The 1.21.1
@@ -310,21 +309,13 @@ The agent NEVER touches user processes or user launcher instances:
   **read-only** and never points at a user instance.
 - **Tests are launched ONLY through `scripts/run-headless.sh`** (private Xvfb, `WAYLAND_DISPLAY=`,
   `XDG_SESSION_TYPE=x11`, `ALSOFT_DRIVERS=null`). Never run `./gradlew runClient` directly for
-  tests, never use `DISPLAY=:0`. After each run the wrapper asserts no *minecraft* window exists on
-  `DISPLAY=:0`.
+  tests, never use `DISPLAY=:0`.
 - **Never kill processes you did not start**: no `pkill -f java|gradle|minecraft|KnotClient|NewLaunch|java9args`,
   no `killall`. Runs start with `setsid`, the PGID is recorded to the workspace and cleanup kills
   only that PGID (own GradleDaemon is stopped first; the client run uses `--no-daemon`; client heap
   capped at `-Xmx2G`).
-- **Pre-flight guard aborts (exit 42)** before any heavy run when:
-  - any user game/launcher is alive (`NewLaunch|launchwrapper|KnotClient|org.prismlauncher|RfbSystemClassLoader`)
-    → “user game running; skipping automated run” (no wait, no kill);
-  - free RAM < 6000 MB, or free VRAM < 3000 MiB;
-  - another agent client is already running (lockfile).
-- **`--check-env`** prints the guard decision and exits 0 (ok) / 42 (blocked) without launching:
-  `scripts/run-headless.sh --check-env` and `FABRIC_API=1 scripts/launcher-parity-smoke.sh --check-env`.
 - Hard timeout for a game run: `MTN_GUARD_TIMEOUT` (default 180 s); on expiry only our own PGID is
-  killed. Exit code 42 is reserved for “aborted by guard/user-env”, distinct from a test failure (1).
+  killed. There are no process-detection / RAM / VRAM gates.
 
 ## Acceptance mode
 

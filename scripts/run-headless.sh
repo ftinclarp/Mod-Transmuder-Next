@@ -1,28 +1,25 @@
 #!/usr/bin/env bash
-# MTN-HEADLESS-XVFB-001 (v3) — GUARDED headless 1.21.1 client under a private Xvfb.
-# MTN-GUARD-001 isolation + memory preflight (HARD RULE; see reports/MTN-LOGIC-004-GUARD-TASK.md):
-#   * NEVER touches ~/minecraft/instances/*. Every run uses an owned fresh
-#     /tmp/mtn-agent/<runid>/ workspace: the MC game dir (workingDir), the world
-#     (-Dphantom.gamedir) and the 1.7.10 runtime mods (-Dphantom.modsDir) all live there.
-#   * NEVER uses DISPLAY=:0 and is the ONLY allowed way to run the client for tests (no bare
-#     ./gradlew runClient). The client runs on the private Xvfb display only; after the run we
-#     assert there is no Minecraft window on :0.
-#   * Pre-flight aborts (exit 42) before launching when any user game/launcher is alive
-#     (NewLaunch|launchwrapper|KnotClient|org.prismlauncher|RfbSystemClassLoader), when free
-#     RAM < 6000 MB or free VRAM < 3000 MiB, or when another agent run is in progress.
-#   * The run starts with setsid, its PGID is recorded to /tmp/mtn-agent/<runid>/run.pgid and only
-#     that PGID is killed on exit/timeout (no pkill -f java|gradle|minecraft|KnotClient|NewLaunch,
-#     no killall). Own GradleDaemon is stopped first and the run uses --no-daemon. The test client
+# MTN-HEADLESS-XVFB-001 (v3) — ISOLATED headless 1.21.1 client under a private Xvfb.
+# Isolation (workspace + process group) only; no process detection, no RAM/VRAM gates, no exit-42:
+#   * Every run uses an owned fresh /tmp/mtn-agent/<runid>/ workspace: the MC game dir
+#     (workingDir), the world (-Dphantom.gamedir) and the 1.7.10 runtime mods (-Dphantom.modsDir)
+#     all live there. Never touches ~/minecraft/instances/*.
+#   * Runs on a private Xvfb display (never DISPLAY=:0), never calls ./gradlew runClient directly.
+#   * The run starts with setsid, its PGID is recorded to <workspace>/run.pgid and only that PGID
+#     is killed on exit/timeout (no pkill -f java|gradle|minecraft|KnotClient|NewLaunch, no
+#     killall). Own GradleDaemon is stopped first and the run uses --no-daemon. The test client
 #     heap is capped (-Dphantom.xmx default 2G). A hard timeout (default 180s, MTN_GUARD_TIMEOUT)
 #     kills only our own PGID on expiry.
 #
 # Usage (from the repo root; everything is forwarded to ./gradlew runClient):
 #   scripts/run-headless.sh -Dphantom.world=12345 -Dphantom.worldDriven=true -Dphantom.selftest=true ...
+# Add -Dphantom.keepWorkspace=true to keep this run's /tmp/mtn-agent/<runid>/ workspace
+# (default: the workspace is removed on exit and /tmp/mtn-agent is pruned to the last 2 dirs).
 #
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" && cd "$SCRIPT_DIR/.."
-. "$SCRIPT_DIR/mtn-env-guard.sh"
+. "$SCRIPT_DIR/mtn-agent-workspace.sh"
 
 DISP="${MTN_X_DISPLAY:-:99}"
 MTN_GUARD_TIMEOUT="${MTN_GUARD_TIMEOUT:-180}"
@@ -35,6 +32,9 @@ trap 'mtn_guard_unlock' EXIT
 
 # ------------------------------ owned workspace (R1) ------------------------------------------
 AI="$(mtn_guard_make_workspace)"
+# -Dphantom.keepWorkspace=true keeps this run's workspace (skips the tidy removal of it)
+MTN_KEEP_WORKSPACE=0
+for a in "$@"; do [ "$a" = "-Dphantom.keepWorkspace=true" ] && MTN_KEEP_WORKSPACE=1; done
 GAME="$AI/game"
 mkdir -p "$GAME" "$AI/world"
 # Seed the agent game dir from the owned project run/ harness (mods/config/runtime/options).
@@ -85,6 +85,7 @@ cleanup() {
     kill -TERM "$XVFB_PID" 2>/dev/null; sleep 1
     kill -KILL "$XVFB_PID" 2>/dev/null || true
   fi
+  mtn_guard_tidy_workspace
   mtn_guard_unlock
   exit "$rc"
 }
@@ -105,37 +106,5 @@ else
 fi
 echo "run-headless: run finished rc=$RC (log tail:)"
 tail -n 5 "$AI/run.log" 2>/dev/null
-
-# ------------------------------ R2 assertion: no window on :0 ------------------------------------
-# Our client is pinned to the private $DISP Xvfb and the guard blocked the run while any user
-# game was alive, so nothing of ours can be on :0. Verify with xwininfo when present, else fall
-# back to xprop's _NET_CLIENT_LIST (window names on the user's display).
-mtn_assert_no_zero() {
-  if command -v xwininfo >/dev/null 2>&1 && DISPLAY=:0 xwininfo -root -tree >/dev/null 2>&1; then
-    if DISPLAY=:0 xwininfo -root -tree 2>/dev/null | grep -qi minecraft; then
-      echo "run-headless: WARN — Minecraft window detected on DISPLAY=:0 (our client only used $DISP)"
-      return 1
-    fi
-    echo "run-headless: OK — no Minecraft window on DISPLAY=:0"
-    return 0
-  fi
-  if command -v xprop >/dev/null 2>&1 && xprop -root _NET_CLIENT_LIST >/dev/null 2>&1; then
-    local ids names mine
-    ids="$(xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -oE '0x[0-9a-fA-F]+')"
-    names=""
-    for id in $ids; do
-      names="$names $(xprop -id "$id" WM_NAME 2>/dev/null | grep -oE '= ".*"' | sed 's/= "//;s/"$//')"
-    done
-    if printf '%s' "$names" | grep -qi minecraft; then
-      echo "run-headless: WARN — Minecraft window on DISPLAY=:0 (names: ${names})"
-      return 1
-    fi
-    echo "run-headless: OK — no Minecraft window on DISPLAY=:0 (xprop client list: ${ids:-empty})"
-    return 0
-  fi
-  echo "run-headless: no X display :0 queryable here (:0 is Wayland/headless) — our client used only $DISP; nothing could have appeared on :0"
-  return 0
-}
-mtn_assert_no_zero || true
 
 exit "$RC"

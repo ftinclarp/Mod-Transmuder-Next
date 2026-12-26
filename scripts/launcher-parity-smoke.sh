@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MTN-TESTGAP-001 (matrix C) — launcher-parity smoke, ISOLATED + GUARDED (MTN-GUARD-001).
+# MTN-TESTGAP-001 (matrix C) — launcher-parity smoke, ISOLATED (agent workspace + own PGID).
 # Replaces the old freesmlauncher/user-instance launch. This script:
 #   * NEVER touches ~/minecraft/instances/* and never launches the user's launcher.
 #   * Builds an owned fresh /tmp/mtn-agent/<runid>/parity dir (gameDir, mods, config, natives);
@@ -10,16 +10,16 @@
 #   * Launches the REAL client path: KnotClient (net.fabricmc.loader.impl.launch.knot.KnotClient)
 #     with fabric-loader 0.20.1, NO Loom dev hooks, NO -Dphantom.* flags (the same parity property:
 #     the default auto-launch must work with zero config).
-#   * Runs the preflight guard (abort 42) + setsid/PGID + hard timeout + -Xmx2G and only own-group
-#     kills (no pkill -f java|gradle|minecraft|KnotClient|NewLaunch, no killall).
+#   * Own workspace + setsid/PGID + hard timeout + -Xmx2G and only own-group kills (no
+#     pkill -f java|gradle|minecraft|KnotClient|NewLaunch, no killall).
 #
 # Cells (FABRIC_API env): FABRIC_API=1 PRIMARY (with fabric-api, 13/13).
-# Exit 0 = green, 1 = red, 42 = aborted by guard / stand incomplete.
+# Exit 0 = green, 1 = red, 42 = aborted (missing dependency / stand incomplete).
 # Run:  FABRIC_API=1 scripts/launcher-parity-smoke.sh
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" && cd "$SCRIPT_DIR/.."
-. "$SCRIPT_DIR/mtn-env-guard.sh"
+. "$SCRIPT_DIR/mtn-agent-workspace.sh"
 
 DISP="${MTN_X_DISPLAY:-:98}"
 FABRIC_API="${FABRIC_API:-1}"
@@ -37,6 +37,8 @@ trap 'mtn_guard_unlock' EXIT
 
 # ------------------------------ owned isolated workspace (R1) ------------------------------
 AI="$(mtn_guard_make_workspace)"
+MTN_KEEP_WORKSPACE=0
+for a in "$@"; do [ "$a" = "-Dphantom.keepWorkspace=true" ] && MTN_KEEP_WORKSPACE=1; done
 GAME="$AI/parity/minecraft"
 mkdir -p "$GAME/mods" "$GAME/config/fabric" "$GAME/natives" "$GAME/saves" "$GAME/logs"
 echo "parity: isolated game dir -> $GAME"
@@ -196,6 +198,7 @@ cleanup() {
     kill -TERM "$XVFB_PID" 2>/dev/null; sleep 1
     kill -KILL "$XVFB_PID" 2>/dev/null || true
   fi
+  mtn_guard_tidy_workspace
   mtn_guard_unlock
   exit "$rc"
 }

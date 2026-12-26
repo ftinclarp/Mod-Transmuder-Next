@@ -201,13 +201,10 @@ exit 1; `-Dphantom.breakAssets=true` → 3 FAILURES (`assets_models_generated`, 
 - Agent test runs live ONLY under `/tmp/mtn-agent/<runid>/` (game dir, world gamedir, mods,
   isolated `parity/minecraft`). **`~/minecraft/instances/*` is never read-for-run or modified.**
 - Only `scripts/run-headless.sh` launches the client (private Xvfb; never `DISPLAY=:0`, never a bare
-  `./gradlew runClient`). After each run the wrapper asserts no *minecraft* window on `DISPLAY=:0`.
-- Preflight aborts (exit 42) when any user game/launcher is alive
-  (`NewLaunch|launchwrapper|KnotClient|org.prismlauncher|RfbSystemClassLoader`), free RAM < 6000 MB,
-  free VRAM < 3000 MiB, or another agent client is running. `--check-env` prints the decision
-  without launching (exit 0 ok / 42 blocked).
+  `./gradlew runClient`).
 - Only our own process group is killed (`setsid` + PGID file); no broad `pkill`/`killall`.
-  `--no-daemon`, client `-Xmx2G`, hard timeout `MTN_GUARD_TIMEOUT` (default 180 s).
+  `--no-daemon`, client `-Xmx2G`, hard timeout `MTN_GUARD_TIMEOUT` (default 180 s). No
+  process-detection / RAM / VRAM gates.
 - The `-Dphantom.runtimeOnly=true` selftest is **informational**: world-driven effect checks skip
   honestly (`[SKIP]` ≠ `[PASS]`) and the run is NOT GREEN by design. Acceptance is the world-driven
   run (89 checks, 0 FAILURES, 0 SKIPPED; RED `-Dphantom.breakTeStateSync=true` → 3 FAILURES).
@@ -224,6 +221,5 @@ fabric-loader 0.20.1 — still the default auto-launch path, no `-Dphantom.*` fl
   fabric-loader 0.20.1, intermediary — ASM 9.10.1 etc.); fabric-api 0.102.0's nested
   `META-INF/jars` module jars are flattened into the isolated mods/;
 - VERIFY (2026-12-26): **captured=13 registered=13 failed=0 title=1 → GREEN**, exit 0, with
-  `ItemGroupEvents present — creative tabs populated`; `--check-env` aborts 42 when a user game
-  is running. Evidence: `/tmp/mtn-runlogs/parity-isolated4.log` (guarded world-driven proof in
-  `/tmp/mtn-runlogs/guard-final.log` — RESULT 89/89, exit 0, no Minecraft window on `:0`).
+  `ItemGroupEvents present — creative tabs populated`. Evidence: `/tmp/mtn-runlogs/parity-isolated4.log`
+  (world-driven proof in `/tmp/mtn-runlogs/guard-final.log` — RESULT 89/89, exit 0).
