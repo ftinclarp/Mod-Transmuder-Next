@@ -71,11 +71,12 @@ export DISPLAY="$DISP" WAYLAND_DISPLAY= XDG_SESSION_TYPE=x11 ALSOFT_DRIVERS=null
 
 # ------------------------------ launch in own process group (R3) --------------------------------
 # Forward every caller arg; add isolation + heap-cap args. --no-daemon -> no separate GradleDaemon.
+# Export our vars so the setsid'd gradle bash sees them (gradle runs in its own process/group).
+export AI GAME MTN_CLIENT_XMX MTN_GUARD_TIMEOUT
 setsid bash -c 'exec ./gradlew --no-daemon runClient \
     -Dphantom.xmx="$MTN_CLIENT_XMX" \
     -Dphantom.workdir="$GAME" \
     -Dphantom.gamedir="$AI/world" \
-    -Dphantom.modsDir="$GAME/mods" \
     "$@"' _ "$@" > "$AI/run.log" 2>&1 &
 LAUNCH_PID=$!
 echo "$LAUNCH_PID" > "$AI/launch.pid"
