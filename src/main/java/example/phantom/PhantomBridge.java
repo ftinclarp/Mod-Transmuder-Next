@@ -260,7 +260,13 @@ public class PhantomBridge implements ModInitializer {
                 // When armed, the headless GuiChest/Guifamily coverage is SKIPPED below so its
                 // screens do not overwrite the windowed GuiChest on the single shared 1.7.10 client.
                 exerciseGuiChestBridge(cl, world);
-                if (!"true".equalsIgnoreCase(System.getProperty("phantom.gui1710", "false"))) {
+                boolean selftestRun = "true".equalsIgnoreCase(System.getProperty("phantom.selftest", "false"));
+                if (selftestRun) {
+                    // Selftest owns the exit code and asserts its own checks; the legacy GuiChest/
+                    // GuiFamily coverage calls System.exit(1) on their own pending timeout, which
+                    // would kill a still-running selftest before its 1.21.1 checks execute.
+                    LOG.info("phantom.world.actions: SKIP headless GuiChest/GuiFamily coverage (phantom.selftest=true; selftest owns exit code)");
+                } else if (!"true".equalsIgnoreCase(System.getProperty("phantom.gui1710", "false"))) {
                     // MTN-COVERAGE-005: headlessly open the relocated 1.7.10 GuiChest on the client thread.
                     exerciseGuiChest(cl, world);
                 }
