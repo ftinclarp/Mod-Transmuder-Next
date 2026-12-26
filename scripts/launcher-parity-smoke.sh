@@ -1,120 +1,218 @@
 #!/usr/bin/env bash
-# MTN-TESTGAP-001 (matrix C): launcher-parity smoke — the REAL client path a user runs.
+# MTN-TESTGAP-001 (matrix C) — launcher-parity smoke, ISOLATED + GUARDED (MTN-GUARD-001).
+# Replaces the old freesmlauncher/user-instance launch. This script:
+#   * NEVER touches ~/minecraft/instances/* and never launches the user's launcher.
+#   * Builds an owned fresh /tmp/mtn-agent/<runid>/parity dir (gameDir, mods, config, natives);
+#     the 7 jars (4 MTN + ironchest + mtnexample + fabric-api) are copied from the repo into the
+#     isolated mods/ folder.
+#   * References the READ-ONLY launcher stand: the vanilla 1.21.1 client jar (gradle neoform cache),
+#     the assets cache (fabric-loom cache) and the FreesmLauncher libraries tree.
+#   * Launches the REAL client path: KnotClient (net.fabricmc.loader.impl.launch.knot.KnotClient)
+#     with fabric-loader 0.20.1, NO Loom dev hooks, NO -Dphantom.* flags (the same parity property:
+#     the default auto-launch must work with zero config).
+#   * Runs the preflight guard (abort 42) + setsid/PGID + hard timeout + -Xmx2G and only own-group
+#     kills (no pkill -f java|gradle|minecraft|KnotClient|NewLaunch, no killall).
 #
-# Uses the FreesmLauncher instance "MTN-next" whose mods/ folder mirrors the MTN-dist distribution
-# (drop-in copy): KnotClient 1.21.1 (org.prismlauncher.EntryPoint -> fabric-loader -> KnotClient),
-# mtn-layer/transformer/fake-api + mtnexample + ironchest + fabric-api, NO Loom dev hooks, NO
-# -Dphantom.* launch flags (the launcher's JvmArgs/JAVA_TOOL_OPTIONS handling does not forward them,
-# which is itself a parity property: the default auto-launch must work with zero config).
-#
-# Cells (FABRIC_API env):
-#   FABRIC_API=1  PRIMARY parity cell (REQUIRED, with fabric-api)  -> 13 proxies registered,
-#                 0 failures, creative tabs populated (tabs green).
-#   FABRIC_API=0  DEGRADATION cell (NOT a parity target; fabric-api is a REQUIRED dependency).
-#                 Only: no crash (title reached), 0 swallowed proxy failures, a clear
-#                 "fabric-api ... required / creative tab not populated" warning, and the bridge
-#                 still registers proxies (count > 0). 13/13 is NOT asserted here.
-#
-# Assertions (game log):
-#   * captured facts N == registered proxies N (count equality) — FABRIC_API=1 only.
-#   * zero "(swallowed)"/"FAILED to register proxy" lines.
-#   * client reached the title (Setting user present) -> it booted, did not crash.
-#   * FABRIC_API=1: creative tabs wired (ItemGroupEvents present).
-#   * FABRIC_API=0: a clear degraded/fabric-api-required warning was logged.
-# Exit 0 = green, 1 = red. Run:  FABRIC_API=1 scripts/launcher-parity-smoke.sh
+# Cells (FABRIC_API env): FABRIC_API=1 PRIMARY (with fabric-api, 13/13).
+# Exit 0 = green, 1 = red, 42 = aborted by guard / stand incomplete.
+# Run:  FABRIC_API=1 scripts/launcher-parity-smoke.sh
 set -uo pipefail
 
-INSTANCE="MTN-next"
-MCDIR="/home/ft/minecraft/instances/${INSTANCE}/minecraft"
-LOGS="${MCDIR}/logs"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" && cd "$SCRIPT_DIR/.."
+. "$SCRIPT_DIR/mtn-env-guard.sh"
+
+DISP="${MTN_X_DISPLAY:-:98}"
 FABRIC_API="${FABRIC_API:-1}"
+MTN_GUARD_TIMEOUT="${MTN_GUARD_TIMEOUT:-180}"
+MTN_CLIENT_XMX="${MTN_CLIENT_XMX:-2G}"
+LAUNCHER_STAND="${LAUNCHER_STAND:-/home/ft/.local/share/FreesmLauncher}"
+VANILLA_JAR="${VANILLA_JAR:-/home/ft/.gradle/caches/neoformruntime/artifacts/minecraft_1.21.1_client.jar}"
+ASSET_ROOT="${ASSET_ROOT:-/home/ft/.gradle/caches/fabric-loom/assets}"
+ASSET_INDEX="1.21.1-17.json"
 
-# --- 0) prep: kill any stale launcher/game, fresh config + logs --------------------------------
-pkill -9 -f "freesmlauncher -l ${INSTANCE}" 2>/dev/null
-pkill -9 -f "java -Duser.language" 2>/dev/null
-sleep 1
-rm -rf "${MCDIR}/config/mtn/1.7.10" "${MCDIR}/mtn-runtime"
-SAVEDIR="$(mktemp -d /tmp/parity-logs-XXXXXX)"
-mkdir -p "${LOGS}"; mv "${LOGS}"/latest.log "${SAVEDIR}/" 2>/dev/null || true
+MTN_XMX="2G"
+export MTN_CLIENT_XMX
 
-# fabric-api presence control
-API_JAR="${MCDIR}/mods/fabric-api-0.102.0+1.21.1.jar"
+CHECK_ENV=0
+for a in "$@"; do [ "$a" = "--check-env" ] && { CHECK_ENV=1; break; }; done
+
+mtn_guard_check_env
+if [ "$CHECK_ENV" = "1" ]; then
+  mtn_guard_report
+  mtn_guard_unlock
+  [ "$MTN_GUARD_OK" = "0" ] && exit 0
+  exit "$MTN_GUARD_EXIT_ABORT"
+fi
+mtn_guard_abort_or_return
+trap 'mtn_guard_unlock' EXIT
+
+# ------------------------------ owned isolated workspace (R1) ------------------------------
+AI="$(mtn_guard_make_workspace)"
+GAME="$AI/parity/minecraft"
+mkdir -p "$GAME/mods" "$GAME/config/fabric" "$GAME/natives" "$GAME/saves" "$GAME/logs"
+echo "parity: isolated game dir -> $GAME"
+
+# copy the 7 jars (4 MTN + ironchest + mtnexample [+ fabric-api]) from the repo dist run/mods
+find run/mods -maxdepth 1 -name "*.jar" -print0 | while IFS= read -r -d '' j; do
+  cp -p "$j" "$GAME/mods/"; done
+API_JAR_CACHE="/mnt/Storage/dev/projects/java/mtn/Mod-Transmuder-Next/.gradle/loom-cache/remapped_mods/net_fabricmc_yarn_1_21_1_1_21_1_build_3_v2/net/fabricmc/fabric-api/fabric-api/0.102.0+1.21.1/fabric-api-0.102.0+1.21.1.jar"
 if [ "$FABRIC_API" = "1" ]; then
-  [ -f "$API_JAR" ] || { echo "parity: fabric-api jar missing from ${MCDIR}/mods (expected for FABRIC_API=1)"; exit 1; }
+  [ -f "$API_JAR_CACHE" ] || { echo "parity: ABORT — fabric-api remapped jar not found (expected for FABRIC_API=1)"; exit 42; }
+  cp -p "$API_JAR_CACHE" "$GAME/mods/" 
   echo "parity: cell = WITH fabric-api"
 else
-  mv -f "$API_JAR" "${MCDIR}/mods/.fabric-api.held" 2>/dev/null || true
-  echo "parity: cell = WITHOUT fabric-api (COMPAT-003 freeze-deferral must hold the bridge up)"
+  echo "parity: cell = WITHOUT fabric-api (degradation cell, not a parity target)"
 fi
+echo "parity: isolated mods = $(ls "$GAME/mods")"
 
-# --- 1) launch under a private Xvfb --------------------------------------------------------------
-DISP=":98"
-pkill -9 -f "Xvfb ${DISP}" 2>/dev/null; sleep 1
-Xvfb "$DISP" -screen 0 1280x720x24 +extension GLX +extension RANDR -nolisten tcp &
-XVFB=$!
-sleep 2
-DISPLAY="$DISP" WAYLAND_DISPLAY= XDG_SESSION_TYPE=x11 ALSOFT_DRIVERS=null /usr/bin/freesmlauncher -l "$INSTANCE" > "/tmp/parity-launch.log" 2>&1 &
-LAUNCHER=$!
+# seed a fresh config + resource pack resolvers (auto-extracted by the runtime)
+cp -a run/config/mtn "$GAME/config/" 2>/dev/null || true
 
-# --- 2) wait for the bridge to register proxies ----------------------------------------------------
-LATEST="${LOGS}/latest.log"
-SECS=0; OK=0
-while [ $SECS -lt 150 ]; do
-  if grep -aq "captured .* fact(s)" "$LATEST" 2>/dev/null && \
-     (grep -aq "phantom.proxy: registered" "$LATEST" 2>/dev/null || grep -aq "FAILED to register proxy\|failed to register proxy" "$LATEST" 2>/dev/null); then
-    OK=1; break
-  fi
-  sleep 4; SECS=$((SECS+4))
+# ------------------------------ read-only stand sanity ------------------------------------
+[ -f "$VANILLA_JAR" ] || { echo "parity: ABORT — vanilla 1.21.1 client jar missing at $VANILLA_JAR"; exit 42; }
+[ -f "$ASSET_ROOT/indexes/$ASSET_INDEX" ] || { echo "parity: ABORT — asset index $ASSET_INDEX missing at $ASSET_ROOT"; exit 42; }
+[ -d "$LAUNCHER_STAND/libraries" ] || { echo "parity: ABORT — launcher libraries stand missing at $LAUNCHER_STAND/libraries"; exit 42; }
+
+# ------------------------------ build classpath + natives (read-only reference) ---------------
+# Resolve the 1.21.1 version-json Maven coords + the lwjgl 3.3.3 group + fabric-loader subtree
+# + the isolated mods + the vanilla client jar (like the launcher does, but from local stand).
+CLASSPATH="$(python3 - "$LAUNCHER_STAND" "$VANILLA_JAR" "$GAME/mods" <<'PY'
+import json, os, sys
+stand, vanilla, modsdir = sys.argv[1], sys.argv[2], sys.argv[3]
+meta = os.path.join(stand, "meta", "net.minecraft", "1.21.1.json")
+cp = []
+def resolve(g, a, v):
+    p = os.path.join(stand, "libraries", *g.split("."), a, v, f"{a}-{v}.jar")
+    return p if os.path.isfile(p) else None
+try:
+    d = json.load(open(meta))
+    for l in d.get("libraries", []):
+        name = l.get("name", "")
+        if not name: continue
+        parts = name.split(":")
+        if len(parts) >= 3:
+            g, a, v = parts[0], parts[1], parts[2]
+            p = resolve(g, a, v)
+            if p: cp.append(p)
+except Exception as e:
+    sys.stderr.write(f"meta warn: {e}\n")
+# lwjgl 3.3.3 group (mmc-pack.json component org.lwjgl3 3.3.3)
+for a in ["lwjgl","lwjgl-glfw","lwjgl-openal","lwjgl-stb","lwjgl-tinyfd","lwjgl-jemalloc","lwjgl-freetype","lwjgl-opengl"]:
+    p = resolve("org.lwjgl", a, "3.3.3")
+    if p: cp.append(p)
+# fabric-loader runtime subtree (loader + intermediary + mixin + asm + tiny-remapper)
+fl_root = os.path.join(stand, "libraries", "net", "fabricmc")
+for root, _, files in os.walk(fl_root):
+    for f in files:
+        if f.endswith(".jar") and "sources" not in f:
+            cp.append(os.path.join(root, f))
+# isolated mods + vanilla client
+for f in sorted(os.listdir(modsdir)):
+    if f.endswith(".jar"): cp.append(os.path.join(modsdir, f))
+cp.append(vanilla)
+print(":".join(cp))
+PY
+)"
+[ -n "$CLASSPATH" ] || { echo "parity: ABORT — empty classpath (stand incomplete)"; exit 42; }
+
+# extract lwjgl 3.3.3 natives into the isolated natives dir (read-only source)
+for n in lwjgl-natives-linux lwjgl-glfw-natives-linux lwjgl-openal-natives-linux lwjgl-stb-natives-linux lwjgl-tinyfd-natives-linux lwjgl-jemalloc-natives-linux lwjgl-freetype-natives-linux; do
+  jar="$LAUNCHER_STAND/libraries/org/lwjgl/$n/3.3.3/$n-3.3.3.jar"
+  [ -f "$jar" ] && unzip -o -q -j "$jar" "*.so" -d "$GAME/natives" 2>/dev/null
 done
 
-CAPTURED=$(grep -ao "captured [0-9]* non-vanilla" "$LATEST" 2>/dev/null | grep -o "[0-9]*" | head -1)
-REGISTERED=$(grep -ac "phantom.proxy: registered" "$LATEST" 2>/dev/null)
-FAILED=$(grep -ac "FAILED to register proxy\|failed to register proxy" "$LATEST" 2>/dev/null)
-TITLE=$(grep -ac "Setting user" "$LATEST" 2>/dev/null)
-WARNED=$(grep -ac "creative tab not populated\|ItemGroupEvents absent\|fabric-api is required\|fabric-api.*required" "$LATEST" 2>/dev/null)
+# ------------------------------ private Xvfb (R2) ------------------------------------------
+for p in $(pgrep -af "Xvfb $DISP" 2>/dev/null | awk '{print $1}'); do
+  echo "parity: removing stale Xvfb on our display $DISP (pid $p)"
+  kill -TERM "$p" 2>/dev/null || true
+done
+sleep 1
+Xvfb "$DISP" -screen 0 1280x720x24 +extension GLX +extension RANDR -nolisten tcp &
+XVFB_PID=$!
+echo "$XVFB_PID" > "$AI/xvfb.pid"
+export DISPLAY="$DISP" WAYLAND_DISPLAY= XDG_SESSION_TYPE=x11 ALSOFT_DRIVERS=null
 
-echo "parity: captured=${CAPTURED:-?} registered=${REGISTERED:-0} failed=${FAILED:-0} title=${TITLE:-0}"
+# ------------------------------ launch KnotClient (own PGID, R3) ----------------------------
+LOGLATEST="$GAME/logs/latest.log"
+JAVA="${JAVA:-/usr/lib/jvm/java-21-openjdk/bin/java}"
+setsid env DISPLAY="$DISP" WAYLAND_DISPLAY= XDG_SESSION_TYPE=x11 \
+  "$JAVA" -Xmx"$MTN_CLIENT_XMX" -Djava.library.path="$GAME/natives" \
+  -cp "$CLASSPATH" \
+  net.fabricmc.loader.impl.launch.knot.KnotClient \
+  --gameDir "$GAME" \
+  --assetsDir "$ASSET_ROOT" \
+  --assetIndex 17 \
+  --uuid 00000000-0000-0000-0000-000000000000 \
+  --accessToken 0 \
+  --userType Legacy \
+  --version 1.21.1 \
+  --versionType release \
+  --username Agent \
+  > "$AI/launch.log" 2>&1 &
+LAUNCH_PID=$!
+echo "$LAUNCH_PID" > "$AI/launch.pid"
+PGID="$(mtn_guard_pgid_of "$LAUNCH_PID")"
+echo "$PGID" > "$AI/run.pgid"
+echo "parity: launched KnotClient (pid $LAUNCH_PID, pgid ${PGID:-?}) log=$AI/launch.log game=$GAME"
 
-[ "$OK" = "1" ] || { echo "parity: RED — no proxy registration observed in ${SECS}s (check latest.log)"; kill "$LAUNCHER" 2>/dev/null; kill "$XVFB" 2>/dev/null; exit 1; }
+cleanup() {
+  local rc=$?
+  if [ -n "${LAUNCH_PID:-}" ] && kill -0 "$LAUNCH_PID" 2>/dev/null; then
+    local pg
+    pg="$(mtn_guard_pgid_of "$LAUNCH_PID")"
+    [ -n "$pg" ] && mtn_guard_kill_pgid "$pg" || true
+  fi
+  if [ -n "${XVFB_PID:-}" ] && kill -0 "$XVFB_PID" 2>/dev/null; then
+    kill -TERM "$XVFB_PID" 2>/dev/null; sleep 1
+    kill -KILL "$XVFB_PID" 2>/dev/null || true
+  fi
+  mtn_guard_unlock
+  exit "$rc"
+}
+trap cleanup EXIT INT TERM
 
-# --- 3) assertions --------------------------------------------------------------------------------
+# ------------------------------ wait for registration (hard timeout) -------------------------
+SECS=0; OK=0
+while [ "$SECS" -lt "$MTN_GUARD_TIMEOUT" ]; do
+  if ! kill -0 "$LAUNCH_PID" 2>/dev/null; then break; fi
+  if grep -aq "captured .* fact" "$LOGLATEST" 2>/dev/null && \
+     (grep -aq "phantom.proxy: registered\|FAILED to register proxy\|failed to register proxy" "$LOGLATEST" 2>/dev/null); then
+    OK=1; break
+  fi
+  sleep 5; SECS=$((SECS+5))
+done
+
+# still running after registration? stop only our own group
+if kill -0 "$LAUNCH_PID" 2>/dev/null; then
+  mtn_guard_kill_pgid "$PGID"; wait "$LAUNCH_PID" 2>/dev/null || true
+fi
+
+CAPTURED=$(grep -ao "captured [0-9]* non-vanilla" "$LOGLATEST" 2>/dev/null | grep -o "[0-9]*" | head -1)
+REGISTERED=$(grep -ac "phantom.proxy: registered" "$LOGLATEST" 2>/dev/null)
+FAILED=$(grep -ac "FAILED to register proxy\|failed to register proxy" "$LOGLATEST" 2>/dev/null)
+TITLE=$(grep -ac "Setting user" "$LOGLATEST" 2>/dev/null)
+WARNED=$(grep -ac "creative tab not populated\|ItemGroupEvents absent\|fabric-api is required\|fabric-api.*required" "$LOGLATEST" 2>/dev/null)
+
+echo "parity: captured=${CAPTURED:-?} registered=${REGISTERED:-0} failed=${FAILED:-0} title=${TITLE:-0} (log=$LOGLATEST)"
+
+[ "$OK" = "1" ] || { echo "parity: RED — no proxy registration observed in ${SECS}s"; exit 1; }
+
 RC=0
-# Common: no swallowed proxy failures; client booted to the title (did not crash).
-if [ "${FAILED:-1}" != "0" ]; then
-  echo "parity: RED — ${FAILED} swallowed proxy failures (intrusive-holders bug / invariant violation)"; RC=1
-fi
-if [ "${TITLE:-0}" = "0" ]; then
-  echo "parity: RED — client never reached the title (did it crash?)"; RC=1
-fi
-
+[ "${FAILED:-1}" = "0" ] || { echo "parity: RED — ${FAILED} swallowed proxy failures"; RC=1; }
+[ "${TITLE:-0}" != "0" ] || { echo "parity: RED — client never reached the title"; RC=1; }
 if [ "$FABRIC_API" = "1" ]; then
-  # PRIMARY parity cell (required): exact registration parity + creative tabs.
-  if [ "${CAPTURED:-0}" != "${REGISTERED:-0}" ]; then
-    echo "parity: RED — registered (${REGISTERED}) != captured (${CAPTURED})"; RC=1
-  fi
-  if [ "${REGISTERED:-0}" = "0" ]; then
-    echo "parity: RED — no proxies registered at all"; RC=1
-  fi
-  if ! grep -aq "ItemGroupEvents present — creative tabs populated" "$LATEST" 2>/dev/null; then
-    echo "parity: RED — fabric-api present but creative tabs not wired (ItemGroupEvents listener missing)"; RC=1
-  fi
+  [ "${CAPTURED:-0}" = "${REGISTERED:-0}" ] || { echo "parity: RED — registered (${REGISTERED}) != captured (${CAPTURED})"; RC=1; }
+  [ "${REGISTERED:-0}" != "0" ] || { echo "parity: RED — no proxies registered"; RC=1; }
+  grep -aq "ItemGroupEvents present — creative tabs populated" "$LOGLATEST" 2>/dev/null \
+    || { echo "parity: RED — creative tabs not wired"; RC=1; }
 else
-  # DEGRADATION cell (not a parity target): the bridge must still come up and warn clearly.
-  if [ "${REGISTERED:-0}" = "0" ]; then
-    echo "parity: RED — degradation cell: bridge registered no proxies (0) — expected > 0 degraded"; RC=1
-  fi
-  if [ "${WARNED:-0}" = "0" ]; then
-    echo "parity: WARN — expected a fabric-api-absent/creative-tab warning but none logged"
-  else
-    echo "parity: degraded warning logged (fabric-api absent) — ok (degradation cell)"
-  fi
+  [ "${REGISTERED:-0}" != "0" ] || { echo "parity: RED — degradation: no proxies registered"; RC=1; }
+  [ "${WARNED:-0}" != "0" ] || echo "parity: WARN — no fabric-api-absent warning logged"
 fi
 
-# restore the fabric-api jar for the next cell
-[ "$FABRIC_API" = "0" ] && mv -f "${MCDIR}/mods/.fabric-api.held" "$API_JAR" 2>/dev/null || true
-
-kill "$LAUNCHER" 2>/dev/null; sleep 2
-pkill -9 -f "java -Duser.language" 2>/dev/null
-kill "$XVFB" 2>/dev/null
-if [ "$RC" = "0" ]; then echo "parity: GREEN (default path, KnotClient, dist mods, no -Dphantom.*)"; exit 0; fi
-echo "parity: RED"; exit 1
+if [ "$RC" = "0" ]; then
+  echo "parity: GREEN (default path, KnotClient, isolated mods, no -Dphantom.*)"
+  exit 0
+fi
+echo "parity: RED"
+exit 1

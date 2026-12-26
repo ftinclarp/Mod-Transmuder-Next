@@ -89,6 +89,12 @@ tasks.named("runClient", JavaExec) {
     if (phantomWorkdirOverride != null && !phantomWorkdirOverride.isEmpty()) {
         workingDir = file(phantomWorkdirOverride)
     }
+    // MTN-GUARD-001: cap the test client heap via -Dphantom.xmx (default 2G for agent runs).
+    // Added as a JVM arg here (NOT forwarded to the client as a -Dphantom.* property).
+    def phantomXmx = System.getProperty("phantom.xmx", "2G")
+    if (phantomXmx != null && !phantomXmx.isEmpty()) {
+        maxHeapSize = phantomXmx
+    }
     def pjvm = new ArrayList<String>()
     // MTN-PAYLOAD-001 zero-flag launch: NO -Dphantom.* payload flags and NO --add-opens by default.
     // The host resolves mtn-layer/transformer/fake-api via FabricLoader mod origins (mods/ layout),

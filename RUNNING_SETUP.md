@@ -298,3 +298,40 @@ Notes verified on this host:
   -Dphantom.gui1710=true -Dphantom.idle_secs=40`); parity
   `FABRIC_API=1 scripts/launcher-parity-smoke.sh` → 13/13. Full matrix + proofs:
   `reports/MTN-VISUAL-001-VERIFY.md`.
+
+## Isolation + memory preflight guard (MTN-GUARD-001) — HARD RULE
+
+The agent NEVER touches user processes or user launcher instances:
+
+- **Never touch `~/minecraft/instances/*`** (Prism/FreesmLauncher instances: GTNH, MTN-next, …).
+  All automated runs use an owned, fresh per-run workspace under **`/tmp/mtn-agent/<runid>/`**
+  (`game` dir, `world` gamedir, `mods`, `parity/minecraft`, natives). The parity smoke builds its
+  own isolated dir and copies the jars there; it references the launcher stand and asset caches
+  **read-only** and never points at a user instance.
+- **Tests are launched ONLY through `scripts/run-headless.sh`** (private Xvfb, `WAYLAND_DISPLAY=`,
+  `XDG_SESSION_TYPE=x11`, `ALSOFT_DRIVERS=null`). Never run `./gradlew runClient` directly for
+  tests, never use `DISPLAY=:0`. After each run the wrapper asserts no *minecraft* window exists on
+  `DISPLAY=:0`.
+- **Never kill processes you did not start**: no `pkill -f java|gradle|minecraft|KnotClient|NewLaunch|java9args`,
+  no `killall`. Runs start with `setsid`, the PGID is recorded to the workspace and cleanup kills
+  only that PGID (own GradleDaemon is stopped first; the client run uses `--no-daemon`; client heap
+  capped at `-Xmx2G`).
+- **Pre-flight guard aborts (exit 42)** before any heavy run when:
+  - any user game/launcher is alive (`NewLaunch|launchwrapper|KnotClient|org.prismlauncher|RfbSystemClassLoader`)
+    → “user game running; skipping automated run” (no wait, no kill);
+  - free RAM < 6000 MB, or free VRAM < 3000 MiB;
+  - another agent client is already running (lockfile).
+- **`--check-env`** prints the guard decision and exits 0 (ok) / 42 (blocked) without launching:
+  `scripts/run-headless.sh --check-env` and `FABRIC_API=1 scripts/launcher-parity-smoke.sh --check-env`.
+- Hard timeout for a game run: `MTN_GUARD_TIMEOUT` (default 180 s); on expiry only our own PGID is
+  killed. Exit code 42 is reserved for “aborted by guard/user-env”, distinct from a test failure (1).
+
+## Acceptance mode
+
+The **acceptance** run is WORLD-DRIVEN (SKIP is not PASS):
+
+    scripts/run-headless.sh -Dphantom.world=12345 -Dphantom.worldDriven=true -Dphantom.selftest=true
+
+A `-Dphantom.runtimeOnly=true` selftest is **INFORMATIONAL only**: without a real 1.7.10 world the
+world-driven effect checks are honestly skipped (`[SKIP]`, never `[PASS]`), its result is
+NOT GREEN by design (skips ⇒ non-green exit), and it must not be used to claim green.

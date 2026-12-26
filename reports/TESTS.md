@@ -195,3 +195,19 @@ exit 1; `-Dphantom.breakAssets=true` → 3 FAILURES (`assets_models_generated`, 
 `models_resolve`) exit 1. Both reverted → GREEN. Windowed `gui1710`, smoke (8/8) and
 `FABRIC_API=1` parity (captured=13 registered=13 failed=0 title=1) stay GREEN. Details:
 `reports/MTN-VISUAL-001-VERIFY.md`.
+
+## Isolation + memory guard (MTN-GUARD-001) — operational rules every test run follows
+
+- Agent test runs live ONLY under `/tmp/mtn-agent/<runid>/` (game dir, world gamedir, mods,
+  isolated `parity/minecraft`). **`~/minecraft/instances/*` is never read-for-run or modified.**
+- Only `scripts/run-headless.sh` launches the client (private Xvfb; never `DISPLAY=:0`, never a bare
+  `./gradlew runClient`). After each run the wrapper asserts no *minecraft* window on `DISPLAY=:0`.
+- Preflight aborts (exit 42) when any user game/launcher is alive
+  (`NewLaunch|launchwrapper|KnotClient|org.prismlauncher|RfbSystemClassLoader`), free RAM < 6000 MB,
+  free VRAM < 3000 MiB, or another agent client is running. `--check-env` prints the decision
+  without launching (exit 0 ok / 42 blocked).
+- Only our own process group is killed (`setsid` + PGID file); no broad `pkill`/`killall`.
+  `--no-daemon`, client `-Xmx2G`, hard timeout `MTN_GUARD_TIMEOUT` (default 180 s).
+- The `-Dphantom.runtimeOnly=true` selftest is **informational**: world-driven effect checks skip
+  honestly (`[SKIP]` ≠ `[PASS]`) and the run is NOT GREEN by design. Acceptance is the world-driven
+  run (89 checks, 0 FAILURES, 0 SKIPPED; RED `-Dphantom.breakTeStateSync=true` → 3 FAILURES).
