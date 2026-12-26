@@ -148,6 +148,15 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
         } catch (Throwable t) {
             // Non-fatal; shadow world may not be available yet
         }
+        
+        // MTN-LOGIC-002: periodically sync shadow TE state to proxy BE
+        try {
+            if (be.checkAndSyncShadowState()) {
+                world.addSyncedBlockEvent(pos, state.getBlock(), 2, be.invSize);
+            }
+        } catch (Throwable t) {
+            // Non-fatal; shadow world may not be available yet
+        }
     }
 
     @Override
@@ -327,6 +336,11 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
      * @return true if state changed
      */
     public boolean checkAndSyncShadowState() {
+        // MTN-LOGIC-002: respect -Dphantom.breakTeStateSync=true so a RED proof genuinely
+        // disables TE state sync (the proxy tier/invSize must NOT be updated in RED mode).
+        if (Boolean.parseBoolean(System.getProperty("phantom.breakTeStateSync", "false"))) {
+            return false;
+        }
         try {
             ClassLoader cl = MtnLogicBridge.getPhantomCL();
             if (cl == null || MtnLogicBridge.getPhantomWorldServer() == null) return false;

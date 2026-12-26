@@ -317,6 +317,10 @@ public final class PhantomSelftest implements ClientModInitializer {
         //        via a 1.21.1 proxy block placed in the integrated server.
         MtnTeChecks.logicDispatch(mc, PhantomSelftest::checkE);
 
+        // (te.8) MTN-LOGIC-002: player inventory diff & TE state sync — test that dispatch
+        //        changes inventory and TE state, and that RED proofs work.
+        MtnTeChecks.logicSync(mc, PhantomSelftest::checkE);
+
         // (v.) MTN-VISUAL-001: bridged localization + generated runtime-pack assets are RESOLVED, not
         // raw class/ids, and the pack is registered. RED: -Dphantom.breakLang / -Dphantom.breakAssets.
         LOG.info("phantom.selftest: ===== assert (v) localized names + generated assets =====");

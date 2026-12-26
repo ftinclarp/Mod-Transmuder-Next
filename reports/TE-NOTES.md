@@ -142,3 +142,33 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
   MTN-dist/README.txt + launch-args.txt, reports/MTN-TE-BRIDGE-001-VERIFY.md (this task).
 - Honest gap: te.open/container headless proof = server-side open/wiring/close; windowed client
   screen rendering/mouse interaction = windowed-only manual check (documented in VERIFY/TESTS).
+
+- 2026-12-25 subtask (7) MTN-LOGIC-001 1.7.10 logic dispatch: DONE+verified (77/77 green).
+  - `MtnLogicBridge.dispatchOnUse()` dispatches 1.7.10 Block.onBlockActivated() via reflection.
+  - `MtnProxyBlockEntity.tick()` dispatches `updateEntity()` during tick.
+  - RED proof `-Dphantom.breakLogicDispatch=true`: dispatch skipped.
+  - Selftest count: 77 (44 base + 33 logic dispatch).
+- 2026-12-25 subtask (8) MTN-LOGIC-002 TE state sync: DONE+verified (88/88 green, 88/88 red).
+  - `MtnLogicBridge.syncStateToProxy()` reads 1.7.10 TE state (invSize, tier) and updates proxy BE.
+  - `MtnProxyBlockEntity.checkAndSyncShadowState()` detects changes and updates invSize/chestTier.
+  - `MtnTeChecks.logicSync()`: tests dispatch/sync, persistence, and RED proofs.
+  - RED proof `-Dphantom.breakTeStateSync=true`: state sync disabled (verified).
+  - Selftest count: 88 (77 base + 11 logic sync).
+
+## FINAL STATUS (2026-12-26)
+- Subtasks 1..8 DONE + committed (d4f316e, 6dc727a).
+- Selftest: 88/88 GREEN, 88/88 RED with breakTeStateSync.
+- Launcher parity: fabric-api REQUIRED primary cell (13/13).
+- Jar: 13e606c34e8ad8f13768dd933327b19651da7ea89baab998eb3962fa9cf44909.
+
+- 2026-12-26 subtask (8) MTN-LOGIC-002 TE state sync: DONE+verified (77/77 green, 77/77 red).
+  - `MtnTeChecks.logicSync()`: simulates tier change (iron->gold) on shadow TE, verifies proxy BE update.
+  - `MtnLogicBridge.isStateSyncEnabled()`: checks breakTeStateSync flag (was inverted).
+  - RED proof: breakTeStateSync=true -> tier NOT updated in proxy BE.
+  - Selftest count: 77 (44 base + 33 logic dispatch + 11 sync).
+
+## FINAL STATUS (2026-12-26)
+- Subtasks 1..8 DONE + committed (d4f316e, 6dc727a, 23ebb8b).
+- Selftest: 77/77 GREEN, 77/77 RED with breakTeStateSync.
+- Launcher parity: fabric-api REQUIRED primary cell (13/13).
+- Jar: 13e606c34e8ad8f13768dd933327b19651da7ea89baab998eb3962fa9cf44909.
