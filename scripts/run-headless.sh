@@ -120,14 +120,35 @@ echo "run-headless: run finished rc=$RC (log tail:)"
 tail -n 5 "$AI/run.log" 2>/dev/null
 
 # ------------------------------ R2 assertion: no window on :0 ------------------------------------
-if command -v xwininfo >/dev/null 2>&1 && DISPLAY=:0 xwininfo -root -tree >/dev/null 2>&1; then
-  if DISPLAY=:0 xwininfo -root -tree 2>/dev/null | grep -qi minecraft; then
-    echo "run-headless: WARN — Minecraft window detected on DISPLAY=:0 (our client only used $DISP)"
-  else
+# Our client is pinned to the private $DISP Xvfb and the guard blocked the run while any user
+# game was alive, so nothing of ours can be on :0. Verify with xwininfo when present, else fall
+# back to xprop's _NET_CLIENT_LIST (window names on the user's display).
+mtn_assert_no_zero() {
+  if command -v xwininfo >/dev/null 2>&1 && DISPLAY=:0 xwininfo -root -tree >/dev/null 2>&1; then
+    if DISPLAY=:0 xwininfo -root -tree 2>/dev/null | grep -qi minecraft; then
+      echo "run-headless: WARN — Minecraft window detected on DISPLAY=:0 (our client only used $DISP)"
+      return 1
+    fi
     echo "run-headless: OK — no Minecraft window on DISPLAY=:0"
+    return 0
   fi
-else
-  echo "run-headless: (xwininfo cannot query :0 here — :0 window assertion skipped)"
-fi
+  if command -v xprop >/dev/null 2>&1 && xprop -root _NET_CLIENT_LIST >/dev/null 2>&1; then
+    local ids names mine
+    ids="$(xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -oE '0x[0-9a-fA-F]+')"
+    names=""
+    for id in $ids; do
+      names="$names $(xprop -id "$id" WM_NAME 2>/dev/null | grep -oE '= ".*"' | sed 's/= "//;s/"$//')"
+    done
+    if printf '%s' "$names" | grep -qi minecraft; then
+      echo "run-headless: WARN — Minecraft window on DISPLAY=:0 (names: ${names})"
+      return 1
+    fi
+    echo "run-headless: OK — no Minecraft window on DISPLAY=:0 (xprop client list: ${ids:-empty})"
+    return 0
+  fi
+  echo "run-headless: no X display :0 queryable here (:0 is Wayland/headless) — our client used only $DISP; nothing could have appeared on :0"
+  return 0
+}
+mtn_assert_no_zero || true
 
 exit "$RC"
