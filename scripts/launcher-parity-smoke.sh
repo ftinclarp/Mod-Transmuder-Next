@@ -175,7 +175,8 @@ LOGLATEST="$GAME/logs/latest.log"
 # the captured stdout ($AI/launch.log); assert against that (not logs/latest.log).
 GREPTARGET="$AI/launch.log"
 JAVA="${JAVA:-/usr/lib/jvm/java-21-openjdk/bin/java}"
-setsid env DISPLAY="$DISP" WAYLAND_DISPLAY= XDG_SESSION_TYPE=x11 \
+export CLASSPATH GAME MTN_CLIENT_XMX DISP AI ASSET_ROOT JAVA
+setsid bash -c 'cd "$GAME" && exec env DISPLAY="$DISP" WAYLAND_DISPLAY= XDG_SESSION_TYPE=x11 \
   "$JAVA" -Xmx"$MTN_CLIENT_XMX" -Djava.library.path="$GAME/natives" \
   -cp "$CLASSPATH" \
   net.fabricmc.loader.impl.launch.knot.KnotClient \
@@ -188,7 +189,7 @@ setsid env DISPLAY="$DISP" WAYLAND_DISPLAY= XDG_SESSION_TYPE=x11 \
   --version 1.21.1 \
   --versionType release \
   --username Agent \
-  > "$AI/launch.log" 2>&1 &
+  > "$AI/launch.log" 2>&1' &
 LAUNCH_PID=$!
 echo "$LAUNCH_PID" > "$AI/launch.pid"
 PGID="$(mtn_guard_pgid_of "$LAUNCH_PID")"
