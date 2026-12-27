@@ -345,6 +345,11 @@ public final class PhantomSelftest implements ClientModInitializer {
         //        proxy TE cleared, no ghost. RED: -Dphantom.breakDrops=true.
         MtnTeChecks.drops(mc, CHECKER);
 
+        // (te.10) SUBTASK 4: one end-to-end world-driven logic chain composing subtasks 1-3
+        //        (upgrade consume -> tier persist -> break drops TE/non-TE -> final coherence).
+        //        RED: -Dphantom.breakLogicSync / breakTeStateSync / breakDrops -> the mapped e2e check FAILs.
+        MtnTeChecks.e2e(mc, CHECKER);
+
         // (v.) MTN-VISUAL-001: bridged localization + generated runtime-pack assets are RESOLVED, not
         // raw class/ids, and the pack is registered. RED: -Dphantom.breakLang / -Dphantom.breakAssets.
         LOG.info("phantom.selftest: ===== assert (v) localized names + generated assets =====");

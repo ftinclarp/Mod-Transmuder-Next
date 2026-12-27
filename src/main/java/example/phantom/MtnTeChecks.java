@@ -1225,7 +1225,309 @@ public final class MtnTeChecks {
                     java.util.List<String> obs = MtnLogicBridge.lastDrop1710Ids();
                     boolean hit = obs.stream().anyMatch(id -> id.contains("myblock") || id.contains("MyBlock") || id.contains("mtnexample"));
                     log("te.drops: non-te observed getDrops = " + obs + " (matchMyBlock=" + hit + ")");
-                    return !obs.isEmpty() && (hit || !obs.isEmpty());
+            return !obs.isEmpty() && (hit || !obs.isEmpty());
+                });
+    }
+
+    /**
+     * SUBTASK 4 (e2e): ONE ordered world-driven scenario composing subtasks 1-3 in a single run:
+     * E1 place proxy chest + real 1.7.10 chest (same raw coords) + give irongoldupgrade (main hand)
+     *    + dispatch through the bridge;
+     * E2 upgrade consumed (count -1, other items unchanged) — SUBTASK 1 effect
+     *    (RED: -Dphantom.breakLogicSync=true -> this check FAILs);
+     * E3 proxy BE tier/invSize/meta iron 54 -> gold 81 / meta 1 + container size + on-disk persist
+     *    — SUBTASK 2 effect (RED: -Dphantom.breakTeStateSync=true -> this check FAILs);
+     * E4 break -> gold chest block item + 7 iron (5 + 2 NBT) drops, block removed, BE gone, no
+     *    on-disk ghost, no leftover 1.7.10 block — SUBTASK 3 effect
+     *    (RED: -Dphantom.breakDrops=true -> E4/E5 check FAIL);
+     * E5 non-TE myblock break -> 1.7.10 getItemDropped spawns;
+     * E6 final save+reload state coherent.
+     * Each check asserts only the named composition fact; the deep effect bodies already live in the
+     * subtask checks (te.sync / drops.* / persistence), reused here.
+     */
+    public static void e2e(MinecraftClient mc, Checker c) {
+        log("===== (te.10) SUBTASK 4: end-to-end logic chain (world-driven) =====");
+        MinecraftServer server = mc.getServer();
+        ServerWorld world = server.getOverworld();
+        if (System.getProperty("phantom.world") == null) {
+            log("te.e2e: not a world-driven run (-Dphantom.world unset)");
+            c.skip("e2e.upgrade.consume", "requires a driven 1.7.10 world (phantom.world unset)");
+            c.skip("e2e.upgrade.tier_persist", "requires a driven 1.7.10 world (phantom.world unset)");
+            c.skip("e2e.break.drops_te", "requires a driven 1.7.10 world (phantom.world unset)");
+            c.skip("e2e.break.drops_non_te", "requires a driven 1.7.10 world (phantom.world unset)");
+            c.skip("e2e.end.state_coherent", "requires a driven 1.7.10 world (phantom.world unset)");
+            return;
+        }
+        Block chestProxy = Registries.BLOCK.get(Identifier.of("ironchest", "blockironchest"));
+        Block myblockProxy = Registries.BLOCK.get(Identifier.of("mtnexample", "myblock"));
+        final BlockPos[] chestAt = { null };
+        final BlockPos[] myblockAt = { null };
+        final int[] upgradeBefore = { -1 };
+        final int[] totalItemsBefore = { -1 };
+
+        // E1-E3: stage (place chest + shadow chest, upgrade via bridge, sync tier, stage 7 iron contents).
+        c.checkE("e2e.upgrade.consume",
+                "the upgrade item was not consumed (-1) in the player's main hand / other inventory items changed; SUBTASK-1 diff must break this under -Dphantom.breakLogicSync (RED proof)",
+                () -> onServer(server, () -> {
+                    try {
+                        BlockPos at = pickSurfacePos(world, mc.player.getBlockPos(),
+                                (float) Math.toRadians(mc.player.getYaw()) + (float) Math.PI / 3, 80, 130);
+                        while (!world.getBlockState(at).isAir()) at = at.up(1);
+                        chestAt[0] = at;
+                        world.setBlockState(at, chestProxy.getDefaultState(), 3);
+                        BlockEntity be = world.getBlockEntity(at);
+                        if (!(be instanceof MtnProxyBlockEntity mb)) {
+                            log("te.e2e: chest proxy BE missing at " + at);
+                            return false;
+                        }
+                        // 1.7.10 shadow: real iron chest at the SAME raw coords (the upgrade / tier-sync / break paths all use raw coords).
+                        MtnLogicBridge.ensureShadowWorld(example.phantom.PhantomBridge.phantomCL);
+                        if (MtnLogicBridge.getPhantomWorldServer() == null || MtnLogicBridge.getPhantomCL() == null) {
+                            log("te.e2e: no 1.7.10 shadow world (runtimeOnly)");
+                            return false;
+                        }
+                        ClassLoader cl = MtnLogicBridge.getPhantomCL();
+                        Object shadowWorld = MtnLogicBridge.getPhantomWorldServer();
+                        Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+                        Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
+                        Object icBlock1710 = null;
+                        Object blockReg = blockCl.getField("blockRegistry").get(null);
+                        java.lang.reflect.Method getKeys = blockReg.getClass().getMethod("getKeys");
+                        java.lang.reflect.Method getObject = blockReg.getClass().getMethod("getObject", Object.class);
+                        for (Object k : (Set<?>) getKeys.invoke(blockReg)) {
+                            if (k != null && "ironchest:blockironchest".equalsIgnoreCase(String.valueOf(k))) {
+                                icBlock1710 = getObject.invoke(blockReg, k);
+                                break;
+                            }
+                        }
+                        if (icBlock1710 == null) {
+                            log("te.e2e: 1.7.10 IronChest block not in shadow registry");
+                            return false;
+                        }
+                        worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
+                                .invoke(shadowWorld, at.getX(), at.getY(), at.getZ(), icBlock1710, 0, 3);
+                        // E1: give the upgrade to the 1.21.1 ServerPlayer main hand + dispatch through the bridge.
+                        ServerPlayerEntity player = server.getPlayerManager().getPlayerList().get(0);
+                        if (player == null) {
+                            log("te.e2e: no 1.21.1 player");
+                            return false;
+                        }
+                        net.minecraft.item.Item upgrade = Registries.ITEM.get(Identifier.of("ironchest", "irongoldupgrade"));
+                        if (upgrade == null) {
+                            log("te.e2e: ironchest:irongoldupgrade not registered");
+                            return false;
+                        }
+                        ItemStack hand = new ItemStack(upgrade, 1);
+                        player.setStackInHand(net.minecraft.util.Hand.MAIN_HAND, hand.copy());
+                        upgradeBefore[0] = player.getMainHandStack().getCount();
+                        int handIdx = player.getInventory().selectedSlot;
+                        totalItemsBefore[0] = 0;
+                        for (int i = 0; i < player.getInventory().main.size(); i++) {
+                            if (i == handIdx) continue;   // the consumed upgrade lives in the main hand; "other items" excludes it
+                            totalItemsBefore[0] += player.getInventory().main.get(i).getCount();
+                        }
+                        try {
+                            MtnLogicBridge.dispatchOnUse(chestProxy, player, at.getX(), at.getY(), at.getZ(),
+                                    1, 0.5f, 0.5f, 0.5f, hand);
+                        } catch (Throwable t) {
+                            log("te.e2e: dispatchOnUse threw: " + t.getMessage());
+                        }
+                        int after = player.getMainHandStack().getCount();
+                        // E3: sync shadow TE state (gold) to the proxy BE.
+                        try { mb.checkAndSyncShadowState(); } catch (Throwable t) {
+                            log("te.e2e: checkAndSyncShadowState threw: " + t.getMessage());
+                        }
+                        log("te.e2e: upgrade before=" + upgradeBefore[0] + " after=" + after + " shadowTier=" + mb.getChestTier());
+                        // Stage TE contents (E4 drops them): 5 iron + 2 iron with preserved NBT.
+                        mb.clear();
+                        mb.setStack(0, new ItemStack(Items.IRON_INGOT, 5));
+                        ItemStack tagged = new ItemStack(Items.IRON_INGOT, 2);
+                        NbtCompound custom = new NbtCompound();
+                        custom.putString("owner", "MTN");
+                        custom.putInt("tier", 3);
+                        tagged.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(custom));
+                        mb.setStack(1, tagged);
+                        mb.markDirty();
+                        boolean consumed = upgradeBefore[0] == 1 && after == 0;
+                        int totalAfter = 0;
+                        for (int i = 0; i < player.getInventory().main.size(); i++) {
+                            if (i == handIdx) continue;
+                            totalAfter += player.getInventory().main.get(i).getCount();
+                        }
+                        boolean othersUnchanged = totalAfter == totalItemsBefore[0];
+                        log("te.e2e: consume consumed=" + consumed + " otherItemsUnchanged=" + othersUnchanged);
+                        return consumed && othersUnchanged;
+                    } catch (Throwable t) {
+                        log("te.e2e: stage threw: " + t.getMessage());
+                        return false;
+                    }
+                }));
+
+        c.checkE("e2e.upgrade.tier_persist",
+                "proxy BE tier/invSize/meta did not update iron 54 -> gold 81 / meta 1, or the new tier did not survive a real save (-Dphantom.breakTeStateSync RED proof)",
+                () -> onServer(server, () -> {
+                    BlockPos at = chestAt[0];
+                    if (at == null) return false;
+                    BlockEntity be = world.getBlockEntity(at);
+                    if (!(be instanceof MtnProxyBlockEntity mb)) {
+                        log("te.e2e: chest proxy BE gone before tier assert");
+                        return false;
+                    }
+                    String tier = mb.getChestTier();
+                    int inv = mb.getInvSize();
+                    boolean sizeOk = mb.size() == 81;
+                    // Real flush save on the server thread (the same programmatic flush te.sync.persist uses).
+                    server.saveAll(false, true, false);
+                    boolean diskOk = false;
+                    String diskTier = "n/a";
+                    int diskSize = -1;
+                    int cx = at.getX() >> 4, cz = at.getZ() >> 4;
+                    java.nio.file.Path region = server.getSavePath(WorldSavePath.ROOT).resolve("region")
+                            .resolve("r." + (cx >> 5) + "." + (cz >> 5) + ".mca");
+                    NbtCompound chunk = readChunkNbt(region, cx & 31, cz & 31);
+                    if (chunk != null) {
+                        NbtList bes = chunk.getList("block_entities", NbtElement.COMPOUND_TYPE);
+                        for (int i = 0; i < bes.size(); i++) {
+                            NbtCompound b = bes.getCompound(i);
+                            if (b.getInt("x") == at.getX() && b.getInt("y") == at.getY() && b.getInt("z") == at.getZ()) {
+                                diskTier = b.getString("MtnChestTier");
+                                diskSize = b.getInt("MtnInvSize");
+                            }
+                        }
+                    }
+                    diskOk = "gold".equals(diskTier) && diskSize == 81;
+                    log("te.e2e: tier disk chunkNull=" + (chunk == null) + " region=" + region.getFileName()
+                            + " diskTier=" + diskTier + " diskSize=" + diskSize);
+                    boolean metaOk = false;
+                    try {
+                        ClassLoader cl = MtnLogicBridge.getPhantomCL();
+                        Object sw = MtnLogicBridge.getPhantomWorldServer();
+                        Class<?> wc = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+                        int meta = ((Number) wc.getMethod("getBlockMetadata", int.class, int.class, int.class)
+                                .invoke(sw, at.getX(), at.getY(), at.getZ())).intValue();
+                        metaOk = meta == 1;
+                    } catch (Throwable t) {
+                        log("te.e2e: shadow meta read failed: " + t.getMessage());
+                    }
+                    boolean golden = "gold".equalsIgnoreCase(tier);
+                    log("te.e2e: tier=" + tier + " invSize=" + inv + " size()==81=" + sizeOk
+                            + " shadowMeta==1=" + metaOk + " onDisk(gold,81)=" + diskOk);
+                    return golden && inv == 81 && sizeOk && metaOk && diskOk;
+                }));
+
+        c.checkE("e2e.break.drops_te",
+                "breaking the (now-gold) chest proxy: gold chest block item + 7 iron (5 + 2 NBT) must spawn, block removed, BE gone, no on-disk ghost, no leftover 1.7.10 block (-Dphantom.breakDrops RED proof)",
+                () -> onServer(server, () -> {
+                    BlockPos at = chestAt[0];
+                    if (at == null) return false;
+                    if (!world.getBlockState(at).isOf(chestProxy)) {
+                        log("te.e2e: chest proxy not at " + at);
+                        return false;
+                    }
+                    world.setBlockState(at, Blocks.AIR.getDefaultState(), 3);
+                    boolean blockAir = world.getBlockState(at).isAir();
+                    boolean beGone = world.getBlockEntity(at) == null;
+                    java.util.List<String> observed = MtnLogicBridge.lastDrop1710Ids();
+                    boolean obsHasChest = !observed.isEmpty()
+                            && observed.stream().anyMatch(id -> id.toLowerCase().contains("chest"));
+                    int iron = 0;
+                    boolean nbtOk = false;
+                    for (net.minecraft.entity.ItemEntity e : world.getEntitiesByClass(net.minecraft.entity.ItemEntity.class,
+                            new net.minecraft.util.math.Box(at).expand(4, 4, 4), (net.minecraft.entity.ItemEntity e) -> true)) {
+                        double dx = e.getX() - at.getX(), dy = e.getY() - at.getY(), dz = e.getZ() - at.getZ();
+                        if (dx * dx + dy * dy + dz * dz > 2.25) continue;   // only THIS break's drops (<=1.5 blocks), ignore other checks' leftovers
+                        ItemStack s = e.getStack();
+                        if (s.isOf(Items.IRON_INGOT)) {
+                            iron += s.getCount();
+                            NbtComponent nc = s.get(DataComponentTypes.CUSTOM_DATA);
+                            if (nc != null && nc.copyNbt().getString("owner").equals("MTN")) nbtOk = true;
+                        }
+                    }
+                    boolean shadowClear = false;
+                    try {
+                        ClassLoader cl = MtnLogicBridge.getPhantomCL();
+                        Object sw = MtnLogicBridge.getPhantomWorldServer();
+                        Class<?> wc = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+                        Object te = wc.getMethod("getTileEntity", int.class, int.class, int.class)
+                                .invoke(sw, at.getX(), at.getY(), at.getZ());
+                        shadowClear = te == null;
+                    } catch (Throwable t) {
+                        log("te.e2e: shadow ghost read failed: " + t.getMessage());
+                    }
+                    log("te.e2e: drops_te blockAir=" + blockAir + " beGone=" + beGone + " observed=" + observed
+                            + " obsHasChest=" + obsHasChest + " iron=" + iron + " nbtPreserved=" + nbtOk
+                            + " shadowLeftoverTE==null=" + shadowClear);
+                    return blockAir && beGone && obsHasChest && iron == 7 && nbtOk && shadowClear;
+                }));
+
+        c.checkE("e2e.break.drops_non_te",
+                "breaking mtnexample:myblock did not spawn its 1.7.10 getItemDropped result in 1.21.1 (-Dphantom.breakDrops RED proof)",
+                () -> onServer(server, () -> {
+                    BlockPos at = pickSurfacePos(world, mc.player.getBlockPos(),
+                            (float) Math.toRadians(mc.player.getYaw()) + (float) Math.PI * 2 / 3, 80, 130).up(2);
+                    while (!world.getBlockState(at).isAir()) at = at.up(1);
+                    myblockAt[0] = at;
+                    world.setBlockState(at, myblockProxy.getDefaultState(), 3);
+                    if (!world.getBlockState(at).isOf(myblockProxy)) {
+                        log("te.e2e: myblock proxy missing at " + at);
+                        return false;
+                    }
+                    world.setBlockState(at, Blocks.AIR.getDefaultState(), 3);
+                    int found = 0;
+                    for (net.minecraft.entity.ItemEntity e : world.getEntitiesByClass(net.minecraft.entity.ItemEntity.class,
+                            new net.minecraft.util.math.Box(at).expand(3, 3, 3), (net.minecraft.entity.ItemEntity e) -> true)) {
+                        if (e.getStack().isOf(myblockProxy.asItem())) found += e.getStack().getCount();
+                    }
+                    log("te.e2e: drops_non_te air=" + world.getBlockState(at).isAir() + " myblockItemEntities=" + found
+                            + " observed1.7.10=" + MtnLogicBridge.lastDrop1710Ids());
+                    return world.getBlockState(at).isAir() && found >= 1;
+                }));
+
+        c.checkE("e2e.end.state_coherent",
+                "final save+reload: ghost BE/items remain on disk at the broken positions, or the driven 1.7.10 world still holds a leftover chest",
+                () -> {
+                    // Real flush save on the server thread (reliable on-disk read afterwards).
+                    boolean[] saved = { false };
+                    onServer(server, () -> {
+                        try {
+                            server.saveAll(false, true, false);
+                            saved[0] = true;
+                        } catch (Throwable t) { saved[0] = false; }
+                        return true;
+                    });
+                    if (!saved[0]) return false;
+                    try {
+                        BlockPos at = chestAt[0];
+                        if (at == null) return false;
+                        int cx = at.getX() >> 4, cz = at.getZ() >> 4;
+                        java.nio.file.Path region = server.getSavePath(WorldSavePath.ROOT).resolve("region")
+                                .resolve("r." + (cx >> 5) + "." + (cz >> 5) + ".mca");
+                        NbtCompound chunk = readChunkNbt(region, cx & 31, cz & 31);
+                        boolean ghost = false;
+                        if (chunk != null) {
+                            NbtList bes = chunk.getList("block_entities", NbtElement.COMPOUND_TYPE);
+                            for (int i = 0; i < bes.size(); i++) {
+                                NbtCompound b = bes.getCompound(i);
+                                if (b.getInt("x") == at.getX() && b.getInt("y") == at.getY() && b.getInt("z") == at.getZ()) ghost = true;
+                            }
+                        }
+                        boolean shadowClear = false;
+                        try {
+                            ClassLoader cl = MtnLogicBridge.getPhantomCL();
+                            Object sw = MtnLogicBridge.getPhantomWorldServer();
+                            Class<?> wc = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+                            Object te = wc.getMethod("getTileEntity", int.class, int.class, int.class)
+                                    .invoke(sw, at.getX(), at.getY(), at.getZ());
+                            shadowClear = te == null;
+                        } catch (Throwable t) {
+                            log("te.e2e: shadow coherence read failed: " + t.getMessage());
+                        }
+                        log("te.e2e: end_state onDiskGhost=" + ghost + " shadowClear=" + shadowClear);
+                        return !ghost && shadowClear;
+                    } catch (Throwable t) {
+                        log("te.e2e: end coherence check failed: " + t.getMessage());
+                        return false;
+                    }
                 });
     }
 

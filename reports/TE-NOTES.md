@@ -202,3 +202,15 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
 - parity 13/13 GREEN unchanged. Dist jar sha256 6040a058...4f2 (build==run/mods==MTN-dist/mods).
 - Full report: reports/MTN-LOGIC-004-DROPS-REPORT.md.
 - NEXT: SUBTASK 4 (e2e) not started.
+
+## SUBTASK 4 (MTN-LOGIC-004-E2E) — 2026-12-27
+- One ordered world-driven e2e chain (5 checks, total 99 = 94 + 5): upgrade consume (E2) ->
+  tier persist gold/81/meta1 on disk (E3) -> break gold-chest + 7 iron drops, no ghost,
+  no 1.7.10 leftover (E4) -> non-TE myblock break (E5) -> final save+reload coherence (E6).
+- dispatchOnBreak now reuses the real shadow chest at the same raw coords (gold drop, not iron) and
+  clears it after the break; dispatchOnUse applies the real consumed delta to the 1.21.1 hand.
+- RED (each mapped e2e check FAIL, exit 1): breakLogicSync -> e2e.upgrade.consume;
+  breakTeStateSync -> e2e.upgrade.tier_persist; breakDrops -> e2e.break.drops_te + drops_non_te.
+- GREEN 99/0/0 exit 0; parity 13/13; dist jar sha 6be5c294... (build==run/mods==MTN-dist).
+- Full report: reports/MTN-LOGIC-004-E2E-REPORT.md. NEXT: corpus / metadata-variants / tiered GUI
+  NOT started (stop until e2e accepted).

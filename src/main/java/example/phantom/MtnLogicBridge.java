@@ -395,20 +395,27 @@ public final class MtnLogicBridge {
                 if (item1710 != null) {
                     LOG.info("phantom.logic: dispatchOnUse found item=" + item1710.getClass().getSimpleName() + ", calling onItemUseFirst");
                     Object stack = itemStackCl.getConstructor(itemCl).newInstance(item1710);
+                    int consumedBefore = stackSizeOf(stack, cl);
                     Method onItemUseFirst = itemCl.getMethod("onItemUseFirst",
                             itemStackCl, entityPlayerCl, worldCl, int.class, int.class, int.class, int.class, float.class, float.class, float.class);
                     Object result = onItemUseFirst.invoke(item1710, stack, playerStub, shadowWorld, shadowX, shadowY, shadowZ, side, hitX, hitY, hitZ);
 
-                    // MTN-LOGIC-002: Snapshot main hand AFTER
+                    // MTN-LOGIC-002: Snapshot main hand AFTER + the actually-consumed count (the mod
+                    // shrinks the passed stack in place, so its size delta is the real consumption).
                     Object mainHandAfter = getMainHandStack(playerStub, cl);
-                    LOG.info("phantom.logic: player main hand AFTER: " + describeStack(mainHandAfter, cl));
+                    int consumedAfter = stackSizeOf(stack, cl);
+                    int consumedDelta = Math.max(0, consumedBefore - consumedAfter);
+                    LOG.info("phantom.logic: player main hand AFTER: " + describeStack(mainHandAfter, cl)
+                            + " (consumed " + consumedDelta + ")");
 
                     // MTN-LOGIC-002: Apply player inventory diff to 1.21.1 player
-                    try {
-                        if (!Boolean.parseBoolean(System.getProperty("phantom.breakLogicSync", "false"))) {
-                            applyPlayerInventoryDiff(mainHandBefore, mainHandAfter, player1211, cl);
-                        }
-                    } catch (Exception ignore) { }
+                    if (consumedDelta > 0) {
+                        try {
+                            if (!Boolean.parseBoolean(System.getProperty("phantom.breakLogicSync", "false"))) {
+                                applyConsumedDelta(consumedDelta, player1211, cl);
+                            }
+                        } catch (Exception ignore) { }
+                    }
 
                     // MTN-LOGIC-002: Apply TE state changes to proxy BE
                     ShadowTEState teAfter = snapshotShadowTEState(shadowWorld, shadowX, shadowY, shadowZ, cl);
@@ -716,20 +723,39 @@ public final class MtnLogicBridge {
             Object block = findBlockCaseInsensitive(cl, split[0], split.length > 1 ? split[1] : blockFullName);
             if (block == null) return new java.util.ArrayList<>();
 
-            int[] sp = mapPosTo1710(x, y, z);
+            // Operate on the SAME raw shadow coordinates the upgrade/TE-state paths use (the real
+            // 1.7.10 chest lives at the 1.21.1 coords), so an upgraded block's getDrops reflects it.
+            int[] sp = new int[] { x, y, z };
             Object shadowWorld = phantomWorldServer;
 
-            // Place block in shadow world
+            // Get drops from the REAL 1.7.10 block at the shadow position when it already exists as
+            // this bridged block (e.g. an upgraded gold chest) — keep it and its metadata, do not
+            // overwrite with a fresh placement (generic: type comparison, no names). Otherwise place.
             Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
             Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
-            worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
-                    .invoke(shadowWorld, sp[0], sp[1], sp[2], block, metadata, 3);
+            // Reuse a real 1.7.10 chest already at the shadow position (e.g. an upgraded gold chest):
+            // a placed chest always has a tile entity, so that reliably distinguishes it from air.
+            Object existing = worldCl.getMethod("getBlock", int.class, int.class, int.class)
+                    .invoke(shadowWorld, sp[0], sp[1], sp[2]);
+            Object existingTe = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
+                    .invoke(shadowWorld, sp[0], sp[1], sp[2]);
+            int dropMetadata = metadata;
+            if (existingTe != null && !isAirBlock(existing, blockCl)) {
+                int existingMeta = ((Number) worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class)
+                        .invoke(shadowWorld, sp[0], sp[1], sp[2])).intValue();
+                dropMetadata = existingMeta;
+                LOG.info("phantom.logic: dispatchOnBreak reusing existing " + blockFullName
+                        + " at shadow (" + sp[0] + "," + sp[1] + "," + sp[2] + ") meta=" + existingMeta);
+            } else {
+                worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
+                        .invoke(shadowWorld, sp[0], sp[1], sp[2], block, metadata, 3);
+            }
 
             // Get drops via Block.getDrops
             Class<?> dropsCl = cl.loadClass("java.util.ArrayList");
             Object drops = dropsCl.getConstructor().newInstance();
             Method getDrops = blockCl.getMethod("getDrops", worldCl, int.class, int.class, int.class, int.class, int.class);
-            Object dropList = getDrops.invoke(block, shadowWorld, sp[0], sp[1], sp[2], metadata, fortune);
+            Object dropList = getDrops.invoke(block, shadowWorld, sp[0], sp[1], sp[2], dropMetadata, fortune);
             if (dropList instanceof java.util.List) {
                 ((java.util.List) dropList).forEach(d -> {
                     try { dropsCl.getMethod("add", Object.class).invoke(drops, d); } catch (Throwable ignore) {}
@@ -828,6 +854,7 @@ public final class MtnLogicBridge {
             net.minecraft.block.entity.BlockEntity be = world.getBlockEntity(pos);
             if (be instanceof MtnProxyBlockEntity mb) { mb.clear(); mb.markDirty(); }
             world.removeBlockEntity(pos);
+            clearShadowBlockAt(pos.getX(), pos.getY(), pos.getZ());
             return;
         }
         try {
@@ -859,6 +886,8 @@ public final class MtnLogicBridge {
             }
             LOG.info("phantom.drops: 1.7.10 getDrops list at " + pos + " = " + lastDrop1710Ids
                     + " (metadata=" + metadata + "); converted+TE total " + toSpawn.size() + " stack(s)");
+            // 2b) leave no leftover 1.7.10 block in the driven shadow world at the broken position
+            clearShadowBlockAt(pos.getX(), pos.getY(), pos.getZ());
             // 3) remove the proxy BE now (no ghost inventory; persists as absent on next save)
             world.removeBlockEntity(pos);
             // 4) spawn as 1.21.1 item entities at the broken position (no vanilla duplicate: see MtnProxyBlock)
@@ -894,6 +923,76 @@ public final class MtnLogicBridge {
             return uni == null ? "?" : uni.replaceFirst("^tile\\.|^item\\.", "");
         } catch (Throwable t) {
             return "?";
+        }
+    }
+
+    /** True if a 1.7.10 block instance is the air block (generic; no names). */
+    private static boolean isAirBlock(Object block, Class<?> blockCl) {
+        Object air = resolveAirBlock(blockCl);
+        return air != null && block == air;
+    }
+
+    /** Resolve the 1.7.10 air Block instance via multiple generic strategies (field/getById/registry). */
+    private static Object resolveAirBlock(Class<?> blockCl) {
+        try {
+            Object air = blockCl.getField("air").get(null);
+            if (air != null) return air;
+        } catch (Throwable t) { }
+        try {
+            Object air = blockCl.getMethod("getById", int.class).invoke(null, 0);
+            if (air != null) return air;
+        } catch (Throwable t) { }
+        try {
+            Object reg = blockCl.getField("blockRegistry").get(null);
+            java.lang.reflect.Method getObject = reg.getClass().getMethod("getObject", Object.class);
+            Object air = getObject.invoke(reg, "minecraft:air");
+            if (air != null) return air;
+            for (Object k : (java.util.Set<?>) reg.getClass().getMethod("getKeys").invoke(reg)) {
+                if (k != null && String.valueOf(k).toLowerCase().contains("air")) return getObject.invoke(reg, k);
+            }
+        } catch (Throwable t) { }
+        return null;
+    }
+
+    /** Remove any 1.7.10 block left at the raw shadow position of a broken 1.21.1 pos (no ghost world). */
+    public static void clearShadowBlockAt(int x, int y, int z) {
+        try {
+            ClassLoader cl = phantomCL;
+            if (cl == null || phantomWorldServer == null) return;
+            int[] sp = new int[] { x, y, z };
+            Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+            Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
+            Object air = resolveAirBlock(blockCl);
+            if (air == null) {
+                LOG.warn("phantom.logic: clearShadowBlockAt could not resolve the air block (swallowed)");
+                return;
+            }
+            worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
+                    .invoke(phantomWorldServer, sp[0], sp[1], sp[2], air, 0, 3);
+        } catch (Throwable t) {
+            LOG.warn("phantom.logic: clearShadowBlockAt failed (swallowed): " + t.getMessage());
+        }
+    }
+
+    /** Decrement a 1.21.1 player's main hand by {@code delta} (generic, gated by the sync switch). */
+    private static void applyConsumedDelta(int delta, Object player1211, ClassLoader cl) {
+        if (!syncEnabled.get()) {
+            LOG.info("phantom.logic: applyConsumedDelta SKIPPED (-Dphantom.breakLogicSync=true)");
+            return;
+        }
+        if (delta <= 0) return;
+        try {
+            Method getMainHand = player1211.getClass().getMethod("getMainHandStack");
+            Object mainHand1211 = getMainHand.invoke(player1211);
+            if (mainHand1211 == null) return;
+            Method setCount = mainHand1211.getClass().getMethod("setCount", int.class);
+            int current = ((Number) mainHand1211.getClass().getMethod("getCount").invoke(mainHand1211)).intValue();
+            int newCount = Math.max(0, current - delta);
+            setCount.invoke(mainHand1211, newCount);
+            LOG.info("phantom.logic: applied consumed delta " + delta + ": 1.21.1 main hand "
+                    + (newCount <= 0 ? "EMPTY" : "x" + newCount));
+        } catch (Throwable t) {
+            LOG.warn("phantom.logic: applyConsumedDelta failed: " + t.getMessage());
         }
     }
 
