@@ -214,3 +214,21 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
 - GREEN 99/0/0 exit 0; parity 13/13; dist jar sha 6be5c294... (build==run/mods==MTN-dist).
 - Full report: reports/MTN-LOGIC-004-E2E-REPORT.md. NEXT: corpus / metadata-variants / tiered GUI
   NOT started (stop until e2e accepted).
+
+## SUBTASK 5 (MTN-LOGIC-005-REALCLICK) — 2026-12-27
+- Real 1.21.1 right-click now drives dispatchOnUse: MtnProxyBlock.onUse was gated behind
+  worldDriven/runtimeOnly (real game -> container opened, upgrade no-op); fixed by ungated
+  dispatchRealClick (break-proof under -Dphantom.breakRealClick) + MtnNamedItem/MtnNamedBlockItem
+  useOnBlock overrides; applyTEStateToProxy now writes the proxy BE (applyShadowState) so tier/
+  invSize/persist land on the real path.
+- World-ready root cause: IntegratedServerLoader.start() is the LOAD path (fresh session without
+  level.dat -> RecoverWorldScreen, no server thread). Fixed by createAndStart() (create path) +
+  per-run 1.21.1 gameDir (--gameDir=$AI/game) + per-run 1.7.10 gamedir (MtnPayload honors
+  -Dphantom.gamedir/runtime-mtn). gui1211 join-race fixed in tests (wait client in-game, atomic
+  open+transfer on the server thread).
+- breakRealClick was missing from build.gradle's -D forwarding whitelist (client never saw it);
+  now forwarded -> RED engages.
+- GREEN world-driven: RESULT 101 checks, 0 FAILURES, 0 SKIPPED (exit 0).
+- RED: -Dphantom.breakRealClick=true -> e2e2.real_click.upgrade [FAIL], 101 checks, 1 FAILURES,
+  exit 1. parity 13/13 unchanged.
+- Full report: reports/MTN-LOGIC-005-REALCLICK-REPORT.md.

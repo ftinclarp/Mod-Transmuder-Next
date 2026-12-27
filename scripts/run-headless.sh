@@ -35,10 +35,17 @@ AI="$(mtn_guard_make_workspace)"
 # -Dphantom.keepWorkspace=true keeps this run's workspace (skips the tidy removal of it)
 MTN_KEEP_WORKSPACE=0
 for a in "$@"; do [ "$a" = "-Dphantom.keepWorkspace=true" ] && MTN_KEEP_WORKSPACE=1; done
+# R1 isolation: the 1.21.1 integrated-server save defaults to the shared repo run/<saves> and persists
+# between runs (accumulated test drops + stale session.lock). Reset it per run so every run starts with
+# a FRESH 1.21.1 world. Never touches ~/minecraft/instances/*; does NOT touch run/mtn-runtime (the
+# phantom 1.7.10 driver needs it).
+rm -rf "$SCRIPT_DIR/../run/saves" 2>/dev/null || true
 GAME="$AI/game"
 mkdir -p "$GAME" "$AI/world"
-# Seed the agent game dir from the owned project run/ harness (mods/config/runtime/options).
-for d in mods config mtn-runtime; do [ -d "run/$d" ] && cp -a "run/$d" "$GAME/"; done
+# Seed the agent game dir from the owned project run/ harness (mods/config — read-only sources).
+# The 1.7.10 runtime (payload extract + relocated mods + gamedir) is PER-RUN under
+# $AI/world/runtime-mtn (MtnPayload honors -Dphantom.gamedir); nothing here touches run/mtn-runtime.
+for d in mods config; do [ -d "run/$d" ] && cp -a "run/$d" "$GAME/"; done
 for f in options.txt usercache.json; do [ -f "run/$f" ] && cp -p "run/$f" "$GAME/"; done
 [ -d "run/.fabric" ] && cp -a "run/.fabric" "$GAME/.fabric"
 chmod -R u+w "$GAME" 2>/dev/null || true

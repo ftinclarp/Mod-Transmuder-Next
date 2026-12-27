@@ -49,6 +49,10 @@ public final class MtnLogicBridge {
     /** Redisable via {@code -Dphantom.breakLogicSync=true} (RED hook, checked at class load). */
     private static volatile AtomicBoolean syncEnabled = new AtomicBoolean(
             !"true".equalsIgnoreCase(System.getProperty("phantom.breakLogicSync", "false")));
+    /** Redisable via {@code -Dphantom.breakRealClick=true} (RED hook for the real right-click path). */
+    private static volatile AtomicBoolean realClickEnabled = new AtomicBoolean(
+            !"true".equalsIgnoreCase(System.getProperty("phantom.breakRealClick", "false")));
+    public static boolean isRealClickEnabled() { return realClickEnabled.get(); }
 
     /** MTN-LOGIC-001 audit counters: how many dispatch/sync operations have been attempted. */
     private static volatile int dispatchAttempted = 0;
@@ -421,7 +425,7 @@ public final class MtnLogicBridge {
                     ShadowTEState teAfter = snapshotShadowTEState(shadowWorld, shadowX, shadowY, shadowZ, cl);
                     try {
                         if (!Boolean.parseBoolean(System.getProperty("phantom.breakTeStateSync", "false"))) {
-                            applyTEStateToProxy(proxyBlock, x, y, z, teBefore, teAfter, cl);
+                            applyTEStateToProxy(proxyBlock, x, y, z, ((net.minecraft.entity.player.PlayerEntity) player1211).getWorld(), teBefore, teAfter, cl);
                         }
                     } catch (Exception ignore) { }
 
@@ -464,7 +468,7 @@ public final class MtnLogicBridge {
             ShadowTEState teAfter = snapshotShadowTEState(shadowWorld, shadowX, shadowY, shadowZ, cl);
             try {
                 if (!Boolean.parseBoolean(System.getProperty("phantom.breakTeStateSync", "false"))) {
-                    applyTEStateToProxy(proxyBlock, x, y, z, teBefore, teAfter, cl);
+                    applyTEStateToProxy(proxyBlock, x, y, z, ((net.minecraft.entity.player.PlayerEntity) player1211).getWorld(), teBefore, teAfter, cl);
                 }
             } catch (Exception ignore) { }
 
@@ -671,7 +675,8 @@ public final class MtnLogicBridge {
      * Called after dispatch to sync invSize, tier, meta to proxy.
      * Generic: reads shadow TE fields via reflection, no hardcoded names.
      */
-    private static void applyTEStateToProxy(Object proxyBlock, int x, int y, int z, ShadowTEState teBefore, ShadowTEState teAfter, ClassLoader cl) {
+    private static void applyTEStateToProxy(Object proxyBlock, int x, int y, int z, net.minecraft.world.World w1211,
+                                            ShadowTEState teBefore, ShadowTEState teAfter, ClassLoader cl) {
         if (!syncEnabled.get()) return;
         if (teAfter == null) return;
 
@@ -688,8 +693,14 @@ public final class MtnLogicBridge {
             if (changed) {
                 LOG.info("phantom.logic: applyTEStateToProxy: TE state CHANGED at (" + x + "," + y + "," + z + ")");
                 syncSucceeded++;
-            } else {
-                LOG.info("phantom.logic: applyTEStateToProxy: TE state unchanged, no sync needed");
+            }
+            // Actually write the resolved tier/invSize into the 1.21.1 proxy BE (mirror the shadow TE
+            // resize semantics) so the 1.21.1 container/render/persist all reflect the upgrade.
+            if (w1211 != null && teAfter.teTier != null && teAfter.teInvSize > 0) {
+                net.minecraft.block.entity.BlockEntity be1211 = w1211.getBlockEntity(new net.minecraft.util.math.BlockPos(x, y, z));
+                if (be1211 instanceof MtnProxyBlockEntity mb) {
+                    mb.applyShadowState(teAfter.teTier, teAfter.teInvSize);
+                }
             }
         } catch (Throwable t) {
             LOG.warn("phantom.logic: applyTEStateToProxy failed: " + t.getMessage());
@@ -972,6 +983,23 @@ public final class MtnLogicBridge {
         } catch (Throwable t) {
             LOG.warn("phantom.logic: clearShadowBlockAt failed (swallowed): " + t.getMessage());
         }
+    }
+
+    /**
+     * REAL 1.21.1 right-click wiring: item-on-block dispatch for a bridged proxy item used on a
+     * bridged proxy block. Runs BEFORE container activation, mirroring 1.7.10 {@code onItemUseFirst}
+     * before {@code onBlockActivated}. Returns true when the 1.7.10 item handled it (the caller then
+     * MUST NOT open the container). Gated by {@code -Dphantom.breakRealClick} (RED proof).
+     */
+    public static boolean dispatchRealClick(Object proxyBlock, Object player1211, int x, int y, int z,
+                                            int side, float hitX, float hitY, float hitZ, Object mainHandItem1211) {
+        if (!realClickEnabled.get()) {
+            LOG.warn("phantom.realclick: BREAK-PROOF (-Dphantom.breakRealClick=true) — real right-click "
+                    + "dispatch disabled at (" + x + "," + y + "," + z + ")");
+            return false;
+        }
+        if (mainHandItem1211 == null) return false;
+        return dispatchOnUse(proxyBlock, player1211, x, y, z, side, hitX, hitY, hitZ, mainHandItem1211);
     }
 
     /** Decrement a 1.21.1 player's main hand by {@code delta} (generic, gated by the sync switch). */

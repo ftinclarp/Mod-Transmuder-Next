@@ -88,6 +88,10 @@ tasks.named("runClient", JavaExec) {
     dependsOn 'checkPhantomPayload', 'jar'
     if (phantomWorkdirOverride != null && !phantomWorkdirOverride.isEmpty()) {
         workingDir = file(phantomWorkdirOverride)
+        // Per-run 1.21.1 gameDir: without this the world still lands in the shared repo run/,
+        // persisting session.lock across runs. MinecraftClient/main honors --gameDir for the
+        // runDirectory (levelStorage root = <gameDir>/saves).
+        args += ['--gameDir', phantomWorkdirOverride]
     }
     // MTN-GUARD-001: cap the test client heap via -Dphantom.xmx (default 2G for agent runs).
     // Added as a JVM arg here (NOT forwarded to the client as a -Dphantom.* property).
@@ -191,7 +195,7 @@ tasks.named("runClient", JavaExec) {
                      "breakTeImport", "breakTeOpen", "breakTeSnapshot", "breakTeStateSync",
                      "breakChestTexture", "breakChestRenderer", "breakChestScale", "breakChestFacing",
                  "breakChestLid", "breakChestBounds", "breakChestLight", "breakChestTexturePath",
-                     "breakLogicDispatch", "breakLogicSync", "breakDrops"]) {
+                     "breakLogicDispatch", "breakLogicSync", "breakDrops", "breakRealClick"]) {
         def v = System.getProperty("phantom." + k)
         if (v != null && !v.isEmpty()) pjvm.add("-Dphantom." + k + "=" + v)
     }

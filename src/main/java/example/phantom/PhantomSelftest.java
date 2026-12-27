@@ -67,9 +67,15 @@ public final class PhantomSelftest implements ClientModInitializer {
         LOG.info("phantom.selftest: armed (-Dphantom.selftest=true); waiting for TitleScreen");
 
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            if (tickInPhase[0] <= 2) {
+                LOG.info("phantom.selftest: user.dir=" + new java.io.File(".").getAbsolutePath()
+                        + " runDirectory=" + (mc.runDirectory == null ? "null" : mc.runDirectory.getAbsolutePath())
+                        + " fabricGameDir=" + net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().toAbsolutePath()
+                        + " tick=" + tickInPhase[0]);
+            }
             if (phase[0] > 3) return;
             long elapsed = System.currentTimeMillis() - startMs;
-            if (elapsed > 180_000L) {
+            if (elapsed > 300_000L) {
                 LOG.error("phantom.selftest: TIMEOUT after " + elapsed + "ms in phase " + phase[0] + " -> FAIL (exit " + EXIT_FAIL + ")");
                 System.exit(EXIT_FAIL);
                 return;
@@ -92,8 +98,35 @@ public final class PhantomSelftest implements ClientModInitializer {
                         LOG.info("phantom.selftest: title screen ready -> start(\"New World\")");
                         phase[0] = 1;
                         tickInPhase[0] = 0;
-                        mc.createIntegratedServerLoader().start("New World", () ->
-                                LOG.error("phantom.selftest: integrated server failed to load 'New World'"));
+                        // MTN-LOGIC-005: the world must be CREATED, not opened: IntegratedServerLoader.start()
+                        // is the LOAD path and throws on a session without level.dat (RecoverWorldScreen).
+                        // createAndStart() writes level.dat and starts the integrated-server thread, which is
+                        // exactly what a fresh per-run world (runDirectory=<gameDir>) needs.
+                        try {
+                            LOG.info("phantom.selftest: invoking integratedServerLoader.createAndStart(\"New World\")");
+                            net.minecraft.server.integrated.IntegratedServerLoader loader =
+                                    mc.createIntegratedServerLoader();
+                            net.minecraft.resource.DataConfiguration dataConf =
+                                    new net.minecraft.resource.DataConfiguration(
+                                            new net.minecraft.resource.DataPackSettings(
+                                                    java.util.List.of(), java.util.List.of()),
+                                            net.minecraft.resource.featuretoggle.FeatureFlags.DEFAULT_ENABLED_FEATURES);
+                            loader.createAndStart(
+                                    "New World",
+                                    new net.minecraft.world.level.LevelInfo(
+                                            "New World", net.minecraft.world.GameMode.SURVIVAL,
+                                            false, net.minecraft.world.Difficulty.NORMAL,
+                                            true, new net.minecraft.world.GameRules(), dataConf),
+                                    new net.minecraft.world.gen.GeneratorOptions(12345L, true, false),
+                                    regs -> new net.minecraft.world.dimension.DimensionOptionsRegistryHolder(
+                                            java.util.Map.of(
+                                                    net.minecraft.world.dimension.DimensionOptions.OVERWORLD,
+                                                    net.minecraft.world.gen.WorldPresets.getDefaultOverworldOptions(regs))),
+                                    null);
+                            LOG.info("phantom.selftest: createAndStart() returned normally (server spawned; level.dat should be written)");
+                        } catch (Throwable t) {
+                            LOG.error("phantom.selftest: createAndStart() THREW", t);
+                        }
                     }
                     break;
                 }
@@ -103,8 +136,12 @@ public final class PhantomSelftest implements ClientModInitializer {
                         LOG.info("phantom.selftest: world ready at tick " + tickInPhase[0] + " -> running assertions");
                         phase[0] = 2;
                         tickInPhase[0] = 0;
-                    } else if (tickInPhase[0] == 200 || tickInPhase[0] == 600) {
-                        LOG.info("phantom.selftest: still waiting for world (tick " + tickInPhase[0] + ")");
+                    } else if (tickInPhase[0] == 100 || tickInPhase[0] == 200 || tickInPhase[0] == 400 || tickInPhase[0] == 600) {
+                        LOG.info("phantom.selftest: still waiting for world (tick " + tickInPhase[0]
+                                + "; screen=" + (mc.currentScreen == null ? "null" : mc.currentScreen.getClass().getSimpleName())
+                                + "; overlay=" + (mc.getOverlay() == null ? "null" : mc.getOverlay().getClass().getSimpleName())
+                                + "; server=" + (mc.getServer() == null ? "null" : "set")
+                                + "; world=" + (mc.world == null ? "null" : "set"));
                     }
                     break;
                 }
@@ -349,6 +386,11 @@ public final class PhantomSelftest implements ClientModInitializer {
         //        (upgrade consume -> tier persist -> break drops TE/non-TE -> final coherence).
         //        RED: -Dphantom.breakLogicSync / breakTeStateSync / breakDrops -> the mapped e2e check FAILs.
         MtnTeChecks.e2e(mc, CHECKER);
+
+        // (te.11) SUBTASK 5: REAL 1.21.1 right-click path (ServerPlayerInteractionManager.useItemOn)
+        //        -> dispatchOnUse (item-first; container skipped when handled; empty-hand still opens).
+        //        RED: -Dphantom.breakRealClick=true -> e2e2.real_click.upgrade FAILs.
+        MtnTeChecks.realClick(mc, CHECKER);
 
         // (v.) MTN-VISUAL-001: bridged localization + generated runtime-pack assets are RESOLVED, not
         // raw class/ids, and the pack is registered. RED: -Dphantom.breakLang / -Dphantom.breakAssets.

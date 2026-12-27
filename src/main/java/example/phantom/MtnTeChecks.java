@@ -20,6 +20,10 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.ActionResult;
+import net.minecraft.util.Hand;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.WorldSavePath;
 import net.minecraft.util.math.BlockPos;
@@ -1529,6 +1533,151 @@ public final class MtnTeChecks {
                         return false;
                     }
                 });
+    }
+
+    /**
+     * SUBTASK 5 (real click): prove the REAL 1.21.1 right-click interaction path (not a direct
+     * {@code dispatchOnUse} call) reaches the bridge. Right-click with irongoldupgrade on the iron
+     * chest proxy -> upgrade consumed + tier/invSize/meta iron 54 -> gold 81 / meta 1 + persisted,
+     * and the container is NOT opened (1.7.10 item-first semantics); empty-hand right-click still
+     * opens the container. RED: {@code -Dphantom.breakRealClick=true} -> the upgrade check FAILs.
+     */
+    public static void realClick(MinecraftClient mc, Checker c) {
+        log("===== (te.11) SUBTASK 5: REAL 1.21.1 right-click -> dispatchOnUse =====");
+        MinecraftServer server = mc.getServer();
+        ServerWorld world = server.getOverworld();
+        if (System.getProperty("phantom.world") == null) {
+            log("te.realclick: not a world-driven run (-Dphantom.world unset)");
+            c.skip("e2e2.real_click.upgrade", "requires a driven 1.7.10 world (phantom.world unset)");
+            c.skip("e2e2.real_click.chest_opens", "requires a driven 1.7.10 world (phantom.world unset)");
+            return;
+        }
+        Block chestProxy = Registries.BLOCK.get(Identifier.of("ironchest", "blockironchest"));
+        final BlockPos[] upgradeAt = { null };
+
+        c.checkE("e2e2.real_click.upgrade",
+                "REAL right-click with ironchest:irongoldupgrade on ironchest:blockironchest did not consume the upgrade + update tier/invSize/meta (iron 54 -> gold 81 / meta 1) + persist, or the container was still opened — wired via the real 1.21.1 interaction path (-Dphantom.breakRealClick RED proof)",
+                () -> onServer(server, () -> {
+                    try {
+                        ServerPlayerEntity sp = server.getPlayerManager().getPlayerList().get(0);
+                        if (sp == null) return false;
+                        BlockPos at = pickSurfacePos(world, sp.getBlockPos(),
+                                (float) Math.toRadians(sp.getYaw()), 2, 4);
+                        while (!world.getBlockState(at).isAir()) at = at.up(1);
+                        upgradeAt[0] = at;
+                        world.setBlockState(at, chestProxy.getDefaultState(), 3);
+                        BlockEntity be = world.getBlockEntity(at);
+                        if (!(be instanceof MtnProxyBlockEntity mb)) {
+                            log("te.realclick: proxy BE missing at " + at);
+                            return false;
+                        }
+                        // Real 1.7.10 chest at the SAME raw coords so the real click has a TE to upgrade.
+                        MtnLogicBridge.ensureShadowWorld(example.phantom.PhantomBridge.phantomCL);
+                        if (MtnLogicBridge.getPhantomWorldServer() == null || MtnLogicBridge.getPhantomCL() == null) {
+                            log("te.realclick: no 1.7.10 shadow world");
+                            return false;
+                        }
+                        ClassLoader cl = MtnLogicBridge.getPhantomCL();
+                        Object shadowWorld = MtnLogicBridge.getPhantomWorldServer();
+                        Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+                        Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
+                        Object icBlock1710 = null;
+                        Object blockReg = blockCl.getField("blockRegistry").get(null);
+                        java.lang.reflect.Method getKeys = blockReg.getClass().getMethod("getKeys");
+                        java.lang.reflect.Method getObject = blockReg.getClass().getMethod("getObject", Object.class);
+                        for (Object k : (Set<?>) getKeys.invoke(blockReg)) {
+                            if (k != null && "ironchest:blockironchest".equalsIgnoreCase(String.valueOf(k))) {
+                                icBlock1710 = getObject.invoke(blockReg, k);
+                                break;
+                            }
+                        }
+                        if (icBlock1710 == null) return false;
+                        worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
+                                .invoke(shadowWorld, at.getX(), at.getY(), at.getZ(), icBlock1710, 0, 3);
+
+                        net.minecraft.item.Item upgrade = Registries.ITEM.get(Identifier.of("ironchest", "irongoldupgrade"));
+                        if (upgrade == null) return false;
+                        sp.setStackInHand(Hand.MAIN_HAND, new ItemStack(upgrade, 1).copy());
+                        boolean beforeEmpty = sp.getMainHandStack().isEmpty();
+
+                        // REAL interaction: full ServerPlayerInteractionManager.useItemOn path.
+                        BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(at).add(0.5, 0.5, 0.5), Direction.UP, at, false);
+                        try {
+                            sp.interactionManager.interactBlock(sp, world, sp.getMainHandStack(), Hand.MAIN_HAND, hit);
+                        } catch (Throwable t) {
+                            log("te.realclick: interactBlock threw: " + t.getMessage());
+                        }
+
+                        boolean consumed = !beforeEmpty && sp.getMainHandStack().isEmpty();
+                        boolean tierOk = "gold".equalsIgnoreCase(mb.getChestTier()) && mb.getInvSize() == 81 && mb.size() == 81;
+                        boolean metaOk = false;
+                        try {
+                            int meta = ((Number) worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class)
+                                    .invoke(shadowWorld, at.getX(), at.getY(), at.getZ())).intValue();
+                            metaOk = meta == 1;
+                        } catch (Throwable t) { }
+                        boolean containerNotOpened = !(sp.currentScreenHandler instanceof net.minecraft.screen.GenericContainerScreenHandler);
+                        // persist: real flush save + read back MtnChestTier=gold / MtnInvSize=81
+                        server.saveAll(false, true, false);
+                        boolean diskOk = false;
+                        int cx = at.getX() >> 4, cz = at.getZ() >> 4;
+                        java.nio.file.Path region = server.getSavePath(WorldSavePath.ROOT).resolve("region")
+                                .resolve("r." + (cx >> 5) + "." + (cz >> 5) + ".mca");
+                        NbtCompound chunk = readChunkNbt(region, cx & 31, cz & 31);
+                        if (chunk != null) {
+                            NbtList bes = chunk.getList("block_entities", NbtElement.COMPOUND_TYPE);
+                            for (int i = 0; i < bes.size(); i++) {
+                                NbtCompound b = bes.getCompound(i);
+                                if (b.getInt("x") == at.getX() && b.getInt("y") == at.getY() && b.getInt("z") == at.getZ()) {
+                                    diskOk = "gold".equals(b.getString("MtnChestTier")) && b.getInt("MtnInvSize") == 81;
+                                }
+                            }
+                        }
+                        log("te.realclick: upgrade consumed=" + consumed + " tier" + mb.getChestTier() + "/" + mb.getInvSize()
+                                + " meta=1?" + metaOk + " containerNotOpened=" + containerNotOpened + " onDisk(gold,81)=" + diskOk);
+                        return consumed && tierOk && metaOk && containerNotOpened && diskOk;
+                    } catch (Throwable t) {
+                        log("te.realclick: upgrade check threw: " + t.getMessage());
+                        return false;
+                    }
+                }));
+
+        c.checkE("e2e2.real_click.chest_opens",
+                "empty-hand REAL right-click on the proxy chest did not open the container (item did not handle it)",
+                () -> onServer(server, () -> {
+                    try {
+                        ServerPlayerEntity sp = server.getPlayerManager().getPlayerList().get(0);
+                        if (sp == null) return false;
+                        sp.getInventory().selectedSlot = 0;
+                        sp.setStackInHand(Hand.MAIN_HAND, ItemStack.EMPTY);
+                        if (sp.currentScreenHandler instanceof net.minecraft.screen.GenericContainerScreenHandler) {
+                            sp.closeHandledScreen();
+                        }
+                        BlockPos at = pickSurfacePos(world, sp.getBlockPos(),
+                                (float) Math.toRadians(sp.getYaw()) + (float) Math.PI / 4, 2, 4);
+                        while (!world.getBlockState(at).isAir()) at = at.up(1);
+                        world.setBlockState(at, chestProxy.getDefaultState(), 3);
+                        BlockEntity be = world.getBlockEntity(at);
+                        if (!(be instanceof MtnProxyBlockEntity)) {
+                            log("te.realclick: chest_opens proxy BE missing at " + at);
+                            return false;
+                        }
+                        BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(at).add(0.5, 0.5, 0.5), Direction.UP, at, false);
+                        try {
+                            sp.interactionManager.interactBlock(sp, world, sp.getMainHandStack(), Hand.MAIN_HAND, hit);
+                        } catch (Throwable t) {
+                            log("te.realclick: interactBlock (empty hand) threw: " + t.getMessage());
+                        }
+                        boolean opened = sp.currentScreenHandler instanceof net.minecraft.screen.GenericContainerScreenHandler;
+                        int rows = opened ? ((net.minecraft.screen.GenericContainerScreenHandler) sp.currentScreenHandler).getRows() : -1;
+                        log("te.realclick: chest_opens opened=" + opened + " rows=" + rows);
+                        sp.closeHandledScreen();
+                        return opened && rows == 6;
+                    } catch (Throwable t) {
+                        log("te.realclick: chest_opens check threw: " + t.getMessage());
+                        return false;
+                    }
+                }));
     }
 
         public static void container(MinecraftClient mc, Checker c) {

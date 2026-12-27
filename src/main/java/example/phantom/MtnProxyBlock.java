@@ -190,21 +190,27 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
             LOG.warn("phantom.te.open: no MtnProxyBlockEntity at " + pos + " (found " + be + ")");
             return ActionResult.PASS;
         }
-        // MTN-LOGIC-001: dispatch block activation to 1.7.10 before opening 1.21.1 container
-        if (Boolean.parseBoolean(System.getProperty("phantom.worldDriven", "false"))
-                || Boolean.parseBoolean(System.getProperty("phantom.runtimeOnly", "false"))) {
-            try {
+        // 1.7.10 semantics: the held item's onItemUseFirst runs BEFORE the block's onBlockActivated;
+        // if the item handled the interaction (e.g. a chest upgrade), the container must NOT open.
+        boolean itemHandled = false;
+        try {
+            if (MtnLogicBridge.isRealClickEnabled()) {
                 MtnLogicBridge.ensureShadowWorld(example.phantom.PhantomBridge.phantomCL);
                 float hitX = (float) hit.getPos().x - pos.getX();
                 float hitY = (float) hit.getPos().y - pos.getY();
                 float hitZ = (float) hit.getPos().z - pos.getZ();
                 int side = hit.getSide().ordinal();
-                // Extract main hand item (for upgrade items like irongoldupgrade)
+                // Main hand item drives the dispatch (upgrade items like irongoldupgrade); empty hand -> block activation only.
                 ItemStack mainHand = ((PlayerEntity) player).getMainHandStack();
-                MtnLogicBridge.dispatchOnUse(this, player, pos.getX(), pos.getY(), pos.getZ(), side, hitX, hitY, hitZ, mainHand.isEmpty() ? null : mainHand);
-            } catch (Throwable t) {
-                LOG.warn("phantom.te.open: logic bridge dispatch failed (non-fatal): " + t.getMessage());
+                itemHandled = MtnLogicBridge.dispatchRealClick(this, player, pos.getX(), pos.getY(), pos.getZ(),
+                        side, hitX, hitY, hitZ, mainHand.isEmpty() ? null : mainHand);
             }
+        } catch (Throwable t) {
+            LOG.warn("phantom.te.open: logic bridge dispatch failed (non-fatal): " + t.getMessage());
+        }
+        if (itemHandled) {
+            LOG.info("phantom.te.open: item handled the activation (1.7.10 onItemUseFirst) — container NOT opened at " + pos);
+            return ActionResult.SUCCESS;
         }
         openContainer(player, (MtnProxyBlockEntity) be);
         return ActionResult.SUCCESS;

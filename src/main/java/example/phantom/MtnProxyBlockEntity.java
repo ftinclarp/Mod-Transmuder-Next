@@ -92,6 +92,25 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
         return invSize;
     }
 
+    /** MTN-LOGIC-005: apply a resolved 1.7.10 TE state (tier + inventory size) to this proxy BE
+     *  without re-reading the shadow world (used by the real right-click dispatch). Resize clears
+     *  contents, mirroring the chest resize semantics. Returns true if anything changed. */
+    public boolean applyShadowState(String tier, int invSize) {
+        boolean changed = false;
+        if (invSize > 0 && invSize != this.invSize) {
+            this.invSize = clampSize(invSize);
+            this.items = DefaultedList.ofSize(this.invSize, ItemStack.EMPTY);
+            changed = true;
+        }
+        if (tier != null && !tier.isEmpty() && !tier.equals(this.chestTier)) {
+            this.chestTier = tier;
+            changed = true;
+        }
+        if (changed) markDirty();
+        LOG.info("phantom.te: applyShadowState -> invSize=" + invSize + " tier=" + tier + " changed=" + changed);
+        return changed;
+    }
+
     public String getTeSource() {
         return teSource;
     }
