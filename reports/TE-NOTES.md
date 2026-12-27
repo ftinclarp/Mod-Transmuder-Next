@@ -232,3 +232,8 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
 - RED: -Dphantom.breakRealClick=true -> e2e2.real_click.upgrade [FAIL], 101 checks, 1 FAILURES,
   exit 1. parity 13/13 unchanged.
 - Full report: reports/MTN-LOGIC-005-REALCLICK-REPORT.md.
+- Parity follow-up: parity passes NO -Dphantom.* flags, so PhantomBridge.setDefaultProp defaults
+  -Dphantom.gamedir=<gameDir>/mtn-runtime; the per-run extractDir/gamedir append accidentally
+  re-nested it (-> <gameDir>/mtn-runtime/runtime-mtn/extract, 0 registry facts). Fixed: the
+  runtime-mtn sub-path applies only to a genuine per-run workspace gamedir, never the derived
+  default. Parity restored: captured=13 registered=13 failed=0 title=1 (GREEN, exit 0).

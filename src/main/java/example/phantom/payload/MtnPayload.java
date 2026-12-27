@@ -46,11 +46,28 @@ public final class MtnPayload {
         return Optional.empty();
     }
 
+    /**
+     * True when {@code -Dphantom.gamedir} was set by a per-run caller (run-headless passes the
+     * workspace) rather than defaulted by {@code PhantomBridge.setDefaultProp} to the derived
+     * {@code <gameDir>/mtn-runtime} (parity/launcher runs send no {@code -Dphantom.*} flags). Only a
+     * genuine per-run gamedir gets the {@code runtime-mtn} sub-path; the derived default must never be
+     * re-nested (else extraction lands at {@code <gameDir>/mtn-runtime/runtime-mtn/extract} and the
+     * phantom registers 0 facts).
+     */
+    private static boolean isPerRunGamedir() {
+        String g = System.getProperty("phantom.gamedir", "");
+        if (g == null || g.isEmpty()) return false;
+        Path derived = FabricLoader.getInstance().getGameDir().resolve("mtn-runtime").toAbsolutePath();
+        return !java.nio.file.Paths.get(g).toAbsolutePath().equals(derived);
+    }
+
     /** Extraction destination: per-run under {@code -Dphantom.gamedir}/runtime-mtn when set
      *  (headless/run-headless), else the global {@code <FabricLoader configDir>/mtn/1.7.10}. */
     public static Path extractDir() {
-        String g = System.getProperty("phantom.gamedir", "");
-        if (!g.isEmpty()) return java.nio.file.Paths.get(g).resolve("runtime-mtn/extract").toAbsolutePath();
+        if (isPerRunGamedir()) {
+            return java.nio.file.Paths.get(System.getProperty("phantom.gamedir"))
+                    .resolve("runtime-mtn/extract").toAbsolutePath();
+        }
         return FabricLoader.getInstance().getConfigDir().resolve("mtn/1.7.10").toAbsolutePath();
     }
 
@@ -58,8 +75,10 @@ public final class MtnPayload {
      *  {@code -Dphantom.gamedir} is set (headless), else the persistent {@code <gameDir>/mtn-runtime}
      *  (manual launcher). */
     public static Path default1710GameDir() {
-        String g = System.getProperty("phantom.gamedir", "");
-        if (!g.isEmpty()) return java.nio.file.Paths.get(g).resolve("runtime-mtn").toAbsolutePath();
+        if (isPerRunGamedir()) {
+            return java.nio.file.Paths.get(System.getProperty("phantom.gamedir"))
+                    .resolve("runtime-mtn").toAbsolutePath();
+        }
         return FabricLoader.getInstance().getGameDir().resolve("mtn-runtime").toAbsolutePath();
     }
 
@@ -67,8 +86,10 @@ public final class MtnPayload {
      *  is set (headless runs are isolated per workspace), else the persistent
      *  {@code <gameDir>/mtn-runtime} (manual launcher). */
     public static Path defaultGamedir() {
-        String g = System.getProperty("phantom.gamedir", "");
-        if (!g.isEmpty()) return java.nio.file.Paths.get(g).resolve("runtime-mtn").toAbsolutePath();
+        if (isPerRunGamedir()) {
+            return java.nio.file.Paths.get(System.getProperty("phantom.gamedir"))
+                    .resolve("runtime-mtn").toAbsolutePath();
+        }
         return FabricLoader.getInstance().getGameDir().resolve("mtn-runtime").toAbsolutePath();
     }
 
