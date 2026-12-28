@@ -48,3 +48,21 @@ game upgrades chest tier 54/iron -> 81/gold, instead of silently opening the con
   1 FAILURES`, exit 1 (dispatchRealClick returns false -> container opens, upgrade not consumed).
 - parity 13/13 unchanged.
 - Dist jar sha256: see commit (build==run/mods==MTN-dist/mods).
+
+## Follow-up: manual-gameplay shadow world (2026-12-28)
+- Manual (non-world-driven) gameplay right-click was a no-op: the runtimeOnly Minecraft stub used
+  `Unsafe.class.getDeclaredField("THE_UNSAFE")` (wrong name) -> `failed to create Minecraft stub:
+  THE_UNSAFE` -> no shadow world -> `dispatchOnUse SKIPPED`. World-driven e2e passed only because
+  the driven run already had a real 1.7.10 world.
+- Fixed `MtnLogicBridge.buildMinecraftStub`: holder-field fallback `theUnsafe/THE_UNSAFE/theUnsafe0/f`;
+  the stub now injects a real `java.net.Proxy.NO_PROXY` (private-final `proxy`), a Session
+  (IntegratedServer ctor -> `mc.getSession().getUsername()`), and a GameSettings (`loadAllWorlds`
+  reads `mc.gameSettings.difficulty`). `loadAllWorlds` is `protected` (getDeclaredMethod); the layer
+  `MinecraftServer` has no `getWorldServer(int)` — poll `worldServers[0]` / `worldServerForDimension`.
+  One stub per JVM (dedupe latch); `forceShadowStub` reuses an existing shadow.
+- New `dev.shadow_unsafe_stub` check (non-driven only): boot without `-Dphantom.world`, create the
+  Unsafe-stub shadow, one dispatchOnUse, assert upgrade consumed + tier iron 54 -> gold 81 / meta 1.
+  GREEN: `stub consumed=true tiergold/81 meta=1?true` PASS (76 checks, 0 FAILURES, 21 skips).
+  RED: `-Dphantom.breakShadowWorld=true` -> `[FAIL] dev.shadow_unsafe_stub`, exit 1 (stub disabled,
+  BREAK-PROOF). `breakShadowWorld` added to build.gradle forwarding whitelist.
+- World-driven suite unchanged: 101 checks, 0 FAILURES, 0 SKIPPED, exit 0.

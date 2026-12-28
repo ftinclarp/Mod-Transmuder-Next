@@ -53,6 +53,14 @@ public final class MtnLogicBridge {
     private static volatile AtomicBoolean realClickEnabled = new AtomicBoolean(
             !"true".equalsIgnoreCase(System.getProperty("phantom.breakRealClick", "false")));
     public static boolean isRealClickEnabled() { return realClickEnabled.get(); }
+    /** Redisable via {@code -Dphantom.breakShadowWorld=true} (RED hook for the shadow-world stub path). */
+    private static volatile AtomicBoolean breakShadowWorld = new AtomicBoolean(
+            "true".equalsIgnoreCase(System.getProperty("phantom.breakShadowWorld", "false")));
+    public static boolean isShadowWorldBroken() { return breakShadowWorld.get(); }
+    /** At most ONE Unsafe-stub IntegratedServer may exist per JVM (shared MinecraftServer/FML statics);
+     *  a pending one blocks re-entry so te.open/onUse cannot pile up parallel "ShadowWorld" servers. */
+    private static volatile boolean shadowStubInFlight = false;
+    public static boolean isShadowStubInFlight() { return shadowStubInFlight; }
 
     /** MTN-LOGIC-001 audit counters: how many dispatch/sync operations have been attempted. */
     private static volatile int dispatchAttempted = 0;
@@ -87,6 +95,15 @@ public final class MtnLogicBridge {
     public static synchronized void ensureShadowWorld(ClassLoader cl) {
         if (phantomWorldServer != null) return;   // already created
         if (cl == null) return;
+        if (breakShadowWorld.get()) {
+            LOG.warn("phantom.logic: BREAK-PROOF (-Dphantom.breakShadowWorld=true) — shadow world "
+                    + "creation disabled");
+            return;
+        }
+        if (shadowStubInFlight) {
+            LOG.info("phantom.logic: a shadow-stub build is already in flight — skipping re-entry");
+            return;
+        }
         try {
             Class<?> msCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.server.MinecraftServer");
             Object server = msCl.getMethod("getServer").invoke(null);
@@ -121,33 +138,109 @@ public final class MtnLogicBridge {
 
             if (mc == null) {
                 // RuntimeOnly mode: create a minimal Minecraft stub via Unsafe
-                LOG.info("phantom.logic: creating runtimeOnly Minecraft stub via Unsafe");
+                mc = buildMinecraftStub(cl);
+            }
+            if (mc == null) return;   // buildMinecraftStub logs the failure
+            createShadowServer(cl, mc);
+            return;
+        } catch (Throwable t) {
+            LOG.warn("phantom.logic: shadow world creation failed: " + t.getMessage(), t);
+        }
+    }
+
+    /**
+     * Build the minimal 1.7.10 Minecraft stub via {@code sun.misc.Unsafe} (manual-gameplay shadow path;
+     * the 1.7.10 client is never created under FreesmLauncher). The holder field is standardly
+     * {@code theUnsafe} (lowercase); a short fallback list covers renamed singletons. Injee a
+     * {@code java.net.Proxy.NO_PROXY} so the IntegratedServer constructor's {@code getProxy()} does not
+     * NPE. Returns the stub or null (failure logged; also break-proof under
+     * {@code -Dphantom.breakShadowWorld=true}).
+     */
+    private static Object buildMinecraftStub(ClassLoader cl) {
+        if (breakShadowWorld.get()) {
+            LOG.warn("phantom.logic: BREAK-PROOF (-Dphantom.breakShadowWorld=true) — shadow stub disabled");
+            return null;
+        }
+        if (shadowStubInFlight) {
+            LOG.info("phantom.logic: shadow-stub already in flight (" + cl + ") — reusing pending build");
+            return null;
+        }
+        shadowStubInFlight = true;
+        try {
+            Class<?> mcCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.Minecraft");
+            LOG.info("phantom.logic: creating runtimeOnly Minecraft stub via Unsafe");
+            Field unsafeField = null;
+            Throwable lastHolderErr = null;
+            for (String n : new String[]{"theUnsafe", "THE_UNSAFE", "theUnsafe0", "f"}) {
                 try {
-                    Field unsafeField = Unsafe.class.getDeclaredField("THE_UNSAFE");
-                    unsafeField.setAccessible(true);
-                    Unsafe unsafe = (Unsafe) unsafeField.get(null);
-                    Object mcStub = unsafe.allocateInstance(mcCl);
+                    Field f = Unsafe.class.getDeclaredField(n);
+                    f.setAccessible(true);
+                    unsafeField = f;
+                    break;
+                } catch (Throwable t) { lastHolderErr = t; }
+            }
+            if (unsafeField == null) {
+                throw new IllegalStateException("no sun.misc.Unsafe holder field (" + lastHolderErr + ") "
+                        + "— add-opens jdk.unsupported/sun.misc needed for the stub path");
+            }
+            Unsafe unsafe = (Unsafe) unsafeField.get(null);
+            Object mcStub = unsafe.allocateInstance(mcCl);
 
-                    // Set up minimal fields needed by IntegratedServer constructor
-                    java.io.File mcDataDir = new java.io.File(System.getProperty("java.io.tmpdir"), "mtn-phantom-" + System.currentTimeMillis());
-                    mcDataDir.mkdirs();
-                    long mcDataDirOffset = unsafe.objectFieldOffset(mcCl.getField("mcDataDir"));
-                    unsafe.putObject(mcStub, mcDataDirOffset, mcDataDir);
+            java.io.File mcDataDir = new java.io.File(System.getProperty("java.io.tmpdir"), "mtn-phantom-" + System.currentTimeMillis());
+            mcDataDir.mkdirs();
+            long mcDataDirOffset = unsafe.objectFieldOffset(mcCl.getField("mcDataDir"));
+            unsafe.putObject(mcStub, mcDataDirOffset, mcDataDir);
 
-                    // Set demo mode
-                    Field demoField = mcCl.getDeclaredField("isDemo");
-                    demoField.setAccessible(true);
-                    demoField.setBoolean(mcStub, false);
-
-                    mc = mcStub;
-                    LOG.info("phantom.logic: Minecraft stub created");
-                } catch (Throwable stubT) {
-                    LOG.warn("phantom.logic: failed to create Minecraft stub: " + stubT.getMessage());
-                    return;
-                }
+            // Minecraft.proxy/session are PRIVATE FINAL; the IntegratedServer constructor calls
+            // getProxy()/getSession().getUsername() (-> MinecraftServer super ctor validates the proxy).
+            try {
+                Field proxyField = mcCl.getDeclaredField("proxy");
+                proxyField.setAccessible(true);
+                proxyField.set(mcStub, java.net.Proxy.NO_PROXY);
+            } catch (Throwable proxyT) {
+                LOG.warn("phantom.logic: Minecraft stub proxy field inject skipped: " + proxyT.getMessage());
+            }
+            try {
+                Class<?> sessCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.util.Session");
+                Object session = sessCl.getConstructor(String.class, String.class, String.class, String.class)
+                        .newInstance("Phantom", java.util.UUID.randomUUID().toString(), "0", "legacy");
+                Field sessionField = mcCl.getDeclaredField("session");
+                sessionField.setAccessible(true);
+                sessionField.set(mcStub, session);
+            } catch (Throwable sessT) {
+                LOG.warn("phantom.logic: Minecraft stub session field inject skipped: " + sessT.getMessage());
+            }
+            // IntegratedServer.loadAllWorlds reads mc.gameSettings.difficulty (-> mc.gameSettings).
+            try {
+                Class<?> gsCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.settings.GameSettings");
+                Object gs = gsCl.getConstructor(mcCl, java.io.File.class).newInstance(mcStub, mcDataDir);
+                Field gsField = mcCl.getField("gameSettings");
+                gsField.set(mcStub, gs);
+            } catch (Throwable gsT) {
+                LOG.warn("phantom.logic: Minecraft stub gameSettings inject skipped: " + gsT.getMessage());
             }
 
-            // Create WorldSettings
+            Field demoField = mcCl.getDeclaredField("isDemo");
+            demoField.setAccessible(true);
+            demoField.setBoolean(mcStub, false);
+
+            LOG.info("phantom.logic: Minecraft stub created (proxy=" + java.net.Proxy.NO_PROXY + ")");
+            return mcStub;
+        } catch (Throwable t) {
+            LOG.warn("phantom.logic: failed to create Minecraft stub: " + t.getMessage(), t);
+            return null;
+        }
+    }
+
+    /**
+     * Create a {@code ShadowWorld} IntegratedServer from a (stub or real) Minecraft instance and bind it
+     * into {@link #phantomServer} / {@link #phantomWorldServer}. Returns true once a world server exists.
+     */
+    private static boolean createShadowServer(ClassLoader cl, Object mc) {
+        try {
+            Class<?> mcCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.Minecraft");
+            Class<?> msCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.server.MinecraftServer");
+
             Class<?> wsCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.WorldSettings");
             Class<?> gtCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.WorldSettings$GameType");
             Class<?> wtCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.WorldType");
@@ -156,38 +249,70 @@ public final class MtnLogicBridge {
             Object worldType = wtCl.getField("DEFAULT").get(null);
             Object ws = wsCtor.newInstance(12345L, gameType, false, false, worldType);
 
-            // Create IntegratedServer
             java.io.File mcDataDir = (java.io.File) mcCl.getField("mcDataDir").get(mc);
             Class<?> isCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.server.integrated.IntegratedServer");
             Object server2 = isCl.getConstructor(mcCl, String.class, String.class, wsCl)
                     .newInstance(mc, mcDataDir.getAbsolutePath(), "ShadowWorld", ws);
             phantomServer = server2;
 
-            // Call loadAllWorlds to create the world
-            isCl.getMethod("loadAllWorlds", String.class, String.class, long.class, cl.loadClass("mtn.minecraft_layer.net.minecraft.world.WorldType"), String.class)
-                    .invoke(server2, "ShadowWorld", "ShadowWorld", 12345L, wtCl.getField("DEFAULT").get(null), "");
+            // loadAllWorlds is PROTECTED on IntegratedServer -> getDeclaredMethod + setAccessible.
+            java.lang.reflect.Method load = isCl.getDeclaredMethod("loadAllWorlds",
+                    String.class, String.class, long.class, wtCl, String.class);
+            load.setAccessible(true);
+            load.invoke(server2, "ShadowWorld", "ShadowWorld", 12345L, wtCl.getField("DEFAULT").get(null), "");
 
-            // Start the server thread (this creates the world server)
-            server2.getClass().getMethod("startServerThread").invoke(server2);
+            java.lang.reflect.Method start = server2.getClass().getMethod("startServerThread");
+            start.setAccessible(true);
+            start.invoke(server2);
 
-            // Wait for world to be created
-            long deadline = System.currentTimeMillis() + 30000L;
+            long deadline = System.currentTimeMillis() + 60000L;
             while (System.currentTimeMillis() < deadline) {
                 try {
-                    Object world = msCl.getMethod("getWorldServer", int.class).invoke(server2, 0);
-                    if (world != null) {
-                        phantomWorldServer = world;
-                        LOG.info("phantom.logic: shadow world obtained after startServerThread: " + world.getClass().getSimpleName());
-                        return;
+                    // The layer MinecraftServer has NO getWorldServer(int); poll worldServers[0] then
+                    // worldServerForDimension(0).
+                    Object ws0 = null;
+                    Object[] wsArr = (Object[]) msCl.getField("worldServers").get(server2);
+                    if (wsArr != null && wsArr.length > 0 && wsArr[0] != null) ws0 = wsArr[0];
+                    if (ws0 == null) {
+                        try {
+                            ws0 = msCl.getMethod("worldServerForDimension", int.class).invoke(server2, 0);
+                        } catch (Throwable ignore) { }
+                    }
+                    if (ws0 != null) {
+                        phantomWorldServer = ws0;
+                        LOG.info("phantom.logic: shadow world obtained after startServerThread: " + ws0.getClass().getSimpleName());
+                        return true;
                     }
                 } catch (Exception ignore) { }
                 Thread.sleep(500L);
             }
-            LOG.warn("phantom.logic: shadow world not created within 30s");
+            LOG.warn("phantom.logic: shadow world not created within the wait window");
         } catch (Throwable t) {
-            LOG.warn("phantom.logic: shadow world creation failed: " + t.getMessage());
+            LOG.warn("phantom.logic: shadow world creation failed: " + t.getMessage(), t);
         }
+        return false;
     }
+
+    /** Force the RE-free Unsafe-stub shadow path (manual-gameplay path) for the dev shadow check. */
+    public static boolean forceShadowStub(ClassLoader cl) {
+        if (phantomWorldServer != null) {
+            LOG.info("phantom.logic: forceShadowStub — shadow world already present ("
+                    + phantomWorldServer.getClass().getSimpleName() + "); reusing it");
+            return true;
+        }
+        Object mc = buildMinecraftStub(cl);
+        if (mc == null) return false;
+        return createShadowServer(cl, mc);
+    }
+
+    /** Restore the shadow refs a test temporarily replaced (driven world vs forced stub). */
+    public static void restoreShadowRefs(Object server, Object world) {
+        phantomServer = server;
+        phantomWorldServer = world;
+    }
+
+    /** @return the current shadow {@code MinecraftServer} (may be the driven one or a forced stub). */
+    public static Object getPhantomServer() { return phantomServer; }
 
     // ================================================================== Position Mapping
 

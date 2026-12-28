@@ -1546,13 +1546,83 @@ public final class MtnTeChecks {
         log("===== (te.11) SUBTASK 5: REAL 1.21.1 right-click -> dispatchOnUse =====");
         MinecraftServer server = mc.getServer();
         ServerWorld world = server.getOverworld();
+        Block chestProxy = Registries.BLOCK.get(Identifier.of("ironchest", "blockironchest"));
         if (System.getProperty("phantom.world") == null) {
-            log("te.realclick: not a world-driven run (-Dphantom.world unset)");
+            log("te.realclick: not a world-driven run (-Dphantom.world unset) — exercising the Unsafe-stub shadow path");
+            c.checkE("dev.shadow_unsafe_stub",
+                    "the Unsafe shadow-world stub (manual-gameplay path) did not build, or a dispatchOnUse "
+                            + "on it did not consume the upgrade + update tier/invSize/meta (iron 54 -> gold 81 / meta 1) "
+                            + "-Dphantom.breakShadowWorld RED proof",
+                    () -> onServer(server, () -> {
+                        try {
+                            ClassLoader cl = MtnLogicBridge.getPhantomCL();
+                            if (cl == null) return false;
+                            ServerPlayerEntity sp = server.getPlayerManager().getPlayerList().get(0);
+                            if (sp == null) return false;
+                            if (!MtnLogicBridge.forceShadowStub(cl)) {
+                                log("dev.shadow: forceShadowStub FAILED (break=" + MtnLogicBridge.isShadowWorldBroken() + ")");
+                                return false;
+                            }
+                            Object shadowWorld = MtnLogicBridge.getPhantomWorldServer();
+                            if (shadowWorld == null) {
+                                log("dev.shadow: stub world null");
+                                return false;
+                            }
+                            BlockPos at = pickSurfacePos(world, sp.getBlockPos(),
+                                    (float) Math.toRadians(sp.getYaw()), 2, 4);
+                            while (!world.getBlockState(at).isAir()) at = at.up(1);
+                            world.setBlockState(at, chestProxy.getDefaultState(), 3);
+                            BlockEntity be = world.getBlockEntity(at);
+                            if (!(be instanceof MtnProxyBlockEntity mb)) {
+                                log("dev.shadow: proxy BE missing at " + at);
+                                return false;
+                            }
+                            Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+                            Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
+                            Object blockReg = blockCl.getField("blockRegistry").get(null);
+                            java.lang.reflect.Method getKeys = blockReg.getClass().getMethod("getKeys");
+                            java.lang.reflect.Method getObject = blockReg.getClass().getMethod("getObject", Object.class);
+                            Object icBlock1710 = null;
+                            for (Object k : (Set<?>) getKeys.invoke(blockReg)) {
+                                if (k != null && "ironchest:blockironchest".equalsIgnoreCase(String.valueOf(k))) {
+                                    icBlock1710 = getObject.invoke(blockReg, k);
+                                    break;
+                                }
+                            }
+                            if (icBlock1710 == null) {
+                                log("dev.shadow: ironchest:blockironchest not found in stub registry");
+                                return false;
+                            }
+                            worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
+                                    .invoke(shadowWorld, at.getX(), at.getY(), at.getZ(), icBlock1710, 0, 3);
+
+                            net.minecraft.item.Item upgrade = Registries.ITEM.get(Identifier.of("ironchest", "irongoldupgrade"));
+                            if (upgrade == null) return false;
+                            sp.setStackInHand(Hand.MAIN_HAND, new ItemStack(upgrade, 1).copy());
+                            boolean beforeEmpty = sp.getMainHandStack().isEmpty();
+                            MtnLogicBridge.dispatchOnUse(chestProxy, sp, at.getX(), at.getY(), at.getZ(),
+                                    1, 0.5f, 0.5f, 0.5f, sp.getMainHandStack());
+                            boolean consumed = !beforeEmpty && sp.getMainHandStack().isEmpty();
+                            boolean tierOk = "gold".equalsIgnoreCase(mb.getChestTier())
+                                    && mb.getInvSize() == 81 && mb.size() == 81;
+                            boolean metaOk = false;
+                            try {
+                                int meta = ((Number) worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class)
+                                        .invoke(shadowWorld, at.getX(), at.getY(), at.getZ())).intValue();
+                                metaOk = meta == 1;
+                            } catch (Throwable t) { }
+                            log("dev.shadow: stub consumed=" + consumed + " tier" + mb.getChestTier() + "/" + mb.getInvSize()
+                                    + " meta=1?" + metaOk);
+                            return consumed && tierOk && metaOk;
+                        } catch (Throwable t) {
+                            log("dev.shadow: stub check threw: " + t.getMessage());
+                            return false;
+                        }
+                    }));
             c.skip("e2e2.real_click.upgrade", "requires a driven 1.7.10 world (phantom.world unset)");
             c.skip("e2e2.real_click.chest_opens", "requires a driven 1.7.10 world (phantom.world unset)");
             return;
         }
-        Block chestProxy = Registries.BLOCK.get(Identifier.of("ironchest", "blockironchest"));
         final BlockPos[] upgradeAt = { null };
 
         c.checkE("e2e2.real_click.upgrade",
@@ -1678,6 +1748,7 @@ public final class MtnTeChecks {
                         return false;
                     }
                 }));
+
     }
 
         public static void container(MinecraftClient mc, Checker c) {

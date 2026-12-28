@@ -237,3 +237,20 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
   re-nested it (-> <gameDir>/mtn-runtime/runtime-mtn/extract, 0 registry facts). Fixed: the
   runtime-mtn sub-path applies only to a genuine per-run workspace gamedir, never the derived
   default. Parity restored: captured=13 registered=13 failed=0 title=1 (GREEN, exit 0).
+
+## SUBTASK 5b (shadow-world Unsafe stub fix) — 2026-12-28
+- Manual-gameplay shadow disabled at runtime: MtnLogicBridge built the runtimeOnly stub via
+  Unsafe.class.getDeclaredField("THE_UNSAFE") (wrong name; standard holder is `theUnsafe`) ->
+  'failed to create Minecraft stub: THE_UNSAFE' -> dispatchOnUse SKIPPED -> real right-click no-op.
+- Fixed (fallback list theUnsafe/THE_UNSAFE/theUnsafe0/f) + stub now injects a real
+  java.net.Proxy.NO_PROXY (private final proxy) + Session + GameSettings (gameSettings) because
+  IntegratedServer ctor/super validates proxy and loadAllWorlds reads mc.gameSettings.difficulty.
+  loadAllWorlds is PROTECTED (getDeclaredMethod); the layer MinecraftServer has NO getWorldServer(int)
+  (poll worldServers[0] / worldServerForDimension). One stub per JVM (dedupe latch; forceShadowStub
+  reuses an existing shadow).
+- New dev.shadow_unsafe_stub check (registers only when -Dphantom.world unset): boots without a
+  driven world, creates the Unsafe-stub shadow, runs one dispatchOnUse, asserts upgrade consumed +
+  tier 54/iron -> 81/gold + meta 1. RED: -Dphantom.breakShadowWorld=true -> that check FAILs (exit 1).
+- Results: world-driven 101/0/0 exit 0; non-driven dev.shadow PASS (stub consumed=true
+  tiergold/81 meta=1?true); RED breakShadowWorld -> dev.shadow FAIL exit 1.
+- breakShadowWorld added to build.gradle forwarding whitelist.
