@@ -254,3 +254,24 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
 - Results: world-driven 101/0/0 exit 0; non-driven dev.shadow PASS (stub consumed=true
   tiergold/81 meta=1?true); RED breakShadowWorld -> dev.shadow FAIL exit 1.
 - breakShadowWorld added to build.gradle forwarding whitelist.
+
+## SUBTASK 5c (MTN-LOGIC-002-FIX2 manual real-click) — 2026-12-28
+- Manual windowed right-click (ironchest:irongoldupgrade on ironchest:blockironchest) still no-op'd:
+  (a) Yarn-string reflection on 1.21.1 objects fails in intermediary runtime (Knot does not remap
+  string names) — resolveItemFrom1211 getItem, applyConsumedDelta/applyPlayerInventoryDiff/
+  syncPlayerInventory getMainHandStack/setCount/getCount; all replaced with direct typed calls.
+  (b) Block.onBlockActivated invoke passed 8 args but the signature is 9 (hitZ missing) — fixed.
+  (c) Shadow server could die at FMLClientHandler.serverStopped (headless client==null NPE) and the
+  stub latch stayed set -> dispatchOnUse SKIPPED; now shadowAlive() self-heal (reset + rebuild on
+  demand) + latch reset on failure.
+  (d) Server-only single dispatch: MtnProxyBlock.onUse + item useOnBlock guard world.isClient().
+- dispatchOnUse item path: on failure falls back to Block.onBlockActivated (9-arg) with its own
+  consumed-delta tracking — te.sync no longer position-flaky (block path is IronChest's held-item
+  upgrade handler).
+- dev.shadow_unsafe_stub now drives the REAL 1.21.1 right-click (sp.interactionManager.interactBlock)
+  in the non-driven (manual-like) run: stub consumed=true tiergold/81 meta=1?true PASS (76/0/21 skips).
+- RED (manual path): -Dphantom.breakLogicDispatch -> dev.shadow FAIL; -Dphantom.breakLogicSync ->
+  dev.shadow FAIL; revert -> PASS.
+- gui1211: transfer BACK re-open-once; case 10 reopen retries bounded (reopenAttempts cap, no
+  infinite loop -> no phase timeout); join-wait settle 15 ticks.
+- World-driven: te.sync/e2e2 PASS; RESULT 102 checks, 0 FAILURES, 0 SKIPPED, overall PASS exit 0.

@@ -93,12 +93,24 @@ public final class MtnLogicBridge {
      * because the 1.7.10 client was never created (headless boot runs without Minecraft).
      */
     public static synchronized void ensureShadowWorld(ClassLoader cl) {
-        if (phantomWorldServer != null) return;   // already created
         if (cl == null) return;
         if (breakShadowWorld.get()) {
             LOG.warn("phantom.logic: BREAK-PROOF (-Dphantom.breakShadowWorld=true) — shadow world "
                     + "creation disabled");
             return;
+        }
+        if (phantomWorldServer != null) {
+            // The shadow IntegratedServer may have died (headless FMLClientHandler.serverStopped NPE
+            // after a stop); self-heal on demand so the shadow stays usable across interactions.
+            if (!shadowAlive(cl)) {
+                LOG.warn("phantom.logic: shadow server reported dead (worldServers[0] null) — "
+                        + "resetting + rebuilding on demand");
+                phantomWorldServer = null;
+                phantomServer = null;
+                shadowStubInFlight = false;
+            } else {
+                return;
+            }
         }
         if (shadowStubInFlight) {
             LOG.info("phantom.logic: a shadow-stub build is already in flight — skipping re-entry");
@@ -145,6 +157,20 @@ public final class MtnLogicBridge {
             return;
         } catch (Throwable t) {
             LOG.warn("phantom.logic: shadow world creation failed: " + t.getMessage(), t);
+        }
+    }
+
+    /**
+     * @return true if the shadow {@code MinecraftServer} still has a world server (not stopped).
+     */
+    private static boolean shadowAlive(ClassLoader cl) {
+        if (phantomWorldServer == null || phantomServer == null) return false;
+        try {
+            Class<?> msCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.server.MinecraftServer");
+            Object[] wsArr = (Object[]) msCl.getField("worldServers").get(phantomServer);
+            return wsArr != null && wsArr.length > 0 && wsArr[0] != null;
+        } catch (Throwable t) {
+            return false;
         }
     }
 
@@ -290,6 +316,7 @@ public final class MtnLogicBridge {
         } catch (Throwable t) {
             LOG.warn("phantom.logic: shadow world creation failed: " + t.getMessage(), t);
         }
+        shadowStubInFlight = false;   // allow a later retry (shadow server may have died)
         return false;
     }
 
@@ -374,7 +401,7 @@ public final class MtnLogicBridge {
 
             return player;
         } catch (Throwable t) {
-            LOG.warn("phantom.logic: player stub build failed: " + t.getMessage());
+            LOG.warn("phantom.logic: player stub build failed", t);
             return null;
         }
     }
@@ -509,7 +536,7 @@ public final class MtnLogicBridge {
                 Class<?> itemCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item");
                 Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
                 Class<?> entityPlayerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
-                playerStub = buildPlayerStub(phantomServer, shadowWorld, "PhantomTester", shadowX + 0.5, shadowY + 0.5, shadowZ + 0.5, 0, 0);
+                playerStub = buildPlayerStubWithItem(phantomServer, shadowWorld, "PhantomTester", shadowX + 0.5, shadowY + 0.5, shadowZ + 0.5, 0, 0, mainHandItem1211, cl);
                 if (playerStub == null) {
                     LOG.info("phantom.logic: dispatchOnUse SKIPPED (player stub build failed)");
                     return false;
@@ -537,26 +564,29 @@ public final class MtnLogicBridge {
                     LOG.info("phantom.logic: player main hand AFTER: " + describeStack(mainHandAfter, cl)
                             + " (consumed " + consumedDelta + ")");
 
-                    // MTN-LOGIC-002: Apply player inventory diff to 1.21.1 player
-                    if (consumedDelta > 0) {
+                    if (Boolean.TRUE.equals(result)) {
+                        // MTN-LOGIC-002: Apply player inventory diff to 1.21.1 player
+                        if (consumedDelta > 0) {
+                            try {
+                                if (!Boolean.parseBoolean(System.getProperty("phantom.breakLogicSync", "false"))) {
+                                    applyConsumedDelta(consumedDelta, player1211, cl);
+                                }
+                            } catch (Exception ignore) { }
+                        }
+
+                        // MTN-LOGIC-002: Apply TE state changes to proxy BE
+                        ShadowTEState teAfter = snapshotShadowTEState(shadowWorld, shadowX, shadowY, shadowZ, cl);
                         try {
-                            if (!Boolean.parseBoolean(System.getProperty("phantom.breakLogicSync", "false"))) {
-                                applyConsumedDelta(consumedDelta, player1211, cl);
+                            if (!Boolean.parseBoolean(System.getProperty("phantom.breakTeStateSync", "false"))) {
+                                applyTEStateToProxy(proxyBlock, x, y, z, ((net.minecraft.entity.player.PlayerEntity) player1211).getWorld(), teBefore, teAfter, cl);
                             }
                         } catch (Exception ignore) { }
+
+                        dispatchSucceeded++;
+                        LOG.info("phantom.logic: dispatchOnUse onItemUseFirst SUCCESS for " + blockFullName + " -> result=true");
+                        return true;
                     }
-
-                    // MTN-LOGIC-002: Apply TE state changes to proxy BE
-                    ShadowTEState teAfter = snapshotShadowTEState(shadowWorld, shadowX, shadowY, shadowZ, cl);
-                    try {
-                        if (!Boolean.parseBoolean(System.getProperty("phantom.breakTeStateSync", "false"))) {
-                            applyTEStateToProxy(proxyBlock, x, y, z, ((net.minecraft.entity.player.PlayerEntity) player1211).getWorld(), teBefore, teAfter, cl);
-                        }
-                    } catch (Exception ignore) { }
-
-                    dispatchSucceeded++;
-                    LOG.info("phantom.logic: dispatchOnUse onItemUseFirst SUCCESS for " + blockFullName + " -> result=" + result);
-                    return Boolean.TRUE.equals(result);
+                    LOG.info("phantom.logic: onItemUseFirst returned false — falling back to Block.onBlockActivated");
                 }
                 LOG.info("phantom.logic: dispatchOnUse item not found, falling back to block dispatch");
             }
@@ -569,7 +599,7 @@ public final class MtnLogicBridge {
             }
 
             if (playerStub == null) {
-                playerStub = buildPlayerStub(phantomServer, shadowWorld, "PhantomTester", shadowX + 0.5, shadowY + 0.5, shadowZ + 0.5, 0, 0);
+                playerStub = buildPlayerStubWithItem(phantomServer, shadowWorld, "PhantomTester", shadowX + 0.5, shadowY + 0.5, shadowZ + 0.5, 0, 0, mainHandItem1211, cl);
             }
             if (playerStub == null) {
                 LOG.info("phantom.logic: dispatchOnUse SKIPPED (player stub build failed)");
@@ -587,9 +617,21 @@ public final class MtnLogicBridge {
                     cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer"),
                     int.class, float.class, float.class, float.class);
             boolean activated = (Boolean) onBlockActivated.invoke(block,
-                    shadowWorld, shadowX, shadowY, shadowZ, playerStub, side, hitX, hitY);
+                    shadowWorld, shadowX, shadowY, shadowZ, playerStub, side, hitX, hitY, hitZ);
 
             // MTN-LOGIC-002: Apply TE state changes to proxy BE
+            int blockDelta = 0;
+            if (mainHandBefore != null) {
+                Object mainHandAfterB = getMainHandStack(playerStub, cl);
+                blockDelta = Math.max(0, stackSizeOf(mainHandBefore, cl) - stackSizeOf(mainHandAfterB, cl));
+                if (blockDelta > 0) {
+                    try {
+                        if (!Boolean.parseBoolean(System.getProperty("phantom.breakLogicSync", "false"))) {
+                            applyConsumedDelta(blockDelta, player1211, cl);
+                        }
+                    } catch (Exception ignore) { }
+                }
+            }
             ShadowTEState teAfter = snapshotShadowTEState(shadowWorld, shadowX, shadowY, shadowZ, cl);
             try {
                 if (!Boolean.parseBoolean(System.getProperty("phantom.breakTeStateSync", "false"))) {
@@ -598,10 +640,11 @@ public final class MtnLogicBridge {
             } catch (Exception ignore) { }
 
             dispatchSucceeded++;
-            LOG.info("phantom.logic: dispatchOnUse SUCCESS for " + blockFullName + " -> activated=" + activated);
+            LOG.info("phantom.logic: dispatchOnUse SUCCESS for " + blockFullName + " -> activated=" + activated
+                    + " consumedBlockDelta=" + blockDelta);
             return activated;
         } catch (Throwable t) {
-            LOG.warn("phantom.logic: dispatchOnUse failed for " + proxyBlock + ": " + t.getMessage());
+            LOG.warn("phantom.logic: dispatchOnUse failed for " + proxyBlock, t);
             return false;
         }
     }
@@ -613,7 +656,7 @@ public final class MtnLogicBridge {
     private static Object resolveItemFrom1211(Object item1211, ClassLoader cl) {
         try {
             // Get the 1.21.1 item registry ID
-            net.minecraft.item.Item item = (net.minecraft.item.Item) item1211.getClass().getMethod("getItem").invoke(item1211);
+            net.minecraft.item.Item item = ((net.minecraft.item.ItemStack) item1211).getItem();
             Identifier id = Registries.ITEM.getId(item);
             if (id == null) return null;
 
@@ -720,21 +763,17 @@ public final class MtnLogicBridge {
             if (delta != 0) {
                 LOG.info("phantom.logic: applyPlayerInventoryDiff: delta=" + delta + " (before=" + countBefore + ", after=" + countAfter + ")");
 
-                // Get 1.21.1 main hand item
-                Method getMainHand = player1211.getClass().getMethod("getMainHandStack");
-                Object mainHand1211 = getMainHand.invoke(player1211);
-                if (mainHand1211 == null) return;
-
-                // Decrement 1.21.1 main hand count by delta
-                Method setCount = mainHand1211.getClass().getMethod("setCount", int.class);
-                int currentCount = ((Number) mainHand1211.getClass().getMethod("getCount").invoke(mainHand1211)).intValue();
-                int newCount = Math.max(0, currentCount - delta);
-                setCount.invoke(mainHand1211, newCount);
+                if (!(player1211 instanceof net.minecraft.entity.player.PlayerEntity)) return;
+                net.minecraft.item.ItemStack mainHand1211 =
+                        ((net.minecraft.entity.player.PlayerEntity) player1211).getMainHandStack();
+                if (mainHand1211 == null || mainHand1211.isEmpty()) return;
+                int newCount = Math.max(0, mainHand1211.getCount() - delta);
+                mainHand1211.setCount(newCount);
 
                 LOG.info("phantom.logic: applied inv diff: 1.21.1 main hand " + (newCount <= 0 ? "EMPTY" : "x" + newCount));
             }
         } catch (Throwable t) {
-            LOG.warn("phantom.logic: applyPlayerInventoryDiff failed: " + t.getMessage());
+            LOG.warn("phantom.logic: applyPlayerInventoryDiff failed", t);
         }
     }
 
@@ -1135,17 +1174,16 @@ public final class MtnLogicBridge {
         }
         if (delta <= 0) return;
         try {
-            Method getMainHand = player1211.getClass().getMethod("getMainHandStack");
-            Object mainHand1211 = getMainHand.invoke(player1211);
-            if (mainHand1211 == null) return;
-            Method setCount = mainHand1211.getClass().getMethod("setCount", int.class);
-            int current = ((Number) mainHand1211.getClass().getMethod("getCount").invoke(mainHand1211)).intValue();
-            int newCount = Math.max(0, current - delta);
-            setCount.invoke(mainHand1211, newCount);
+            if (!(player1211 instanceof net.minecraft.entity.player.PlayerEntity)) return;
+            net.minecraft.item.ItemStack mainHand1211 =
+                    ((net.minecraft.entity.player.PlayerEntity) player1211).getMainHandStack();
+            if (mainHand1211 == null || mainHand1211.isEmpty()) return;
+            int newCount = Math.max(0, mainHand1211.getCount() - delta);
+            mainHand1211.setCount(newCount);
             LOG.info("phantom.logic: applied consumed delta " + delta + ": 1.21.1 main hand "
                     + (newCount <= 0 ? "EMPTY" : "x" + newCount));
         } catch (Throwable t) {
-            LOG.warn("phantom.logic: applyConsumedDelta failed: " + t.getMessage());
+            LOG.warn("phantom.logic: applyConsumedDelta failed", t);
         }
     }
 
@@ -1606,19 +1644,17 @@ public final class MtnLogicBridge {
 
             // Get the 1.21.1 player's main hand item
             try {
-                Class<?> playerCl = player1211.getClass();
-                Method getMainHandStack = playerCl.getMethod("getMainHandStack");
-                Object mainHand = getMainHandStack.invoke(player1211);
+                if (!(player1211 instanceof net.minecraft.entity.player.PlayerEntity)) return false;
+                net.minecraft.item.ItemStack mainHand = ((net.minecraft.entity.player.PlayerEntity) player1211).getMainHandStack();
 
                 // Get the 1.21.1 item's registry ID to find the 1.7.10 item
                 try {
-                    net.minecraft.item.ItemStack is = (net.minecraft.item.ItemStack) mainHand;
-                    if (!is.isEmpty()) {
-                        net.minecraft.item.Item item = is.getItem();
+                    if (!mainHand.isEmpty()) {
+                        net.minecraft.item.Item item = mainHand.getItem();
                         Identifier itemId = Registries.ITEM.getId(item);
                         if (itemId != null) {
                             String itemName = itemId.toString();
-                            LOG.info("phantom.logic: syncPlayerInventory main hand item=" + itemName + " count=" + is.getCount());
+                            LOG.info("phantom.logic: syncPlayerInventory main hand item=" + itemName + " count=" + mainHand.getCount());
                         }
                     }
                 } catch (Exception ignore) {

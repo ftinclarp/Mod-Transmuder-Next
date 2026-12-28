@@ -37,6 +37,9 @@ public final class MtnNamedItem extends Item {
             BlockPos pos = context.getBlockPos();
             Block block = context.getWorld().getBlockState(pos).getBlock();
             if (block instanceof MtnProxyBlock) {
+                if (context.getWorld().isClient()) {
+                    return net.minecraft.util.ActionResult.SUCCESS;
+                }
                 boolean handled = MtnLogicBridge.dispatchRealClick(block, player, pos.getX(), pos.getY(), pos.getZ(),
                         context.getSide().ordinal(), 0.5f, 0.5f, 0.5f, context.getStack());
                 if (handled) {

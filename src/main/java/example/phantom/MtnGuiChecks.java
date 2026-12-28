@@ -35,6 +35,7 @@ public final class MtnGuiChecks {
 
     private static int step = 0;
     private static int ticksInStep = 0;
+    private static int reopenAttempts = 0;   // bounded join-race re-opens (never loop forever)
     private static MinecraftServer server;
     private static ServerWorld world;
     private static Block proxyBlock;
@@ -47,6 +48,7 @@ public final class MtnGuiChecks {
     public static void start(MinecraftClient mc) {
         step = 0; // join-wait first (fresh per-run world: client must finish joining before opening a screen)
         ticksInStep = 0;
+        reopenAttempts = 0;
         server = mc.getServer();
         world = server.getOverworld();
         proxyBlock = Registries.BLOCK.get(Identifier.of("ironchest", "blockironchest"));
@@ -62,7 +64,7 @@ public final class MtnGuiChecks {
                 // packets are not dropped/closed by a still-joining client (per-run fresh world).
                 boolean inGame = mc.player != null && mc.getNetworkHandler() != null
                         && mc.getNetworkHandler().getConnection().isOpen();
-                if (inGame && ticksInStep >= 6) {
+                if (inGame && ticksInStep >= 15) {
                     step = 1;
                     ticksInStep = 0;
                 }
@@ -126,7 +128,7 @@ public final class MtnGuiChecks {
             }
             case 5: { // wait for the client to render the GenericContainerScreen (packet-opened)
                 boolean is = mc.currentScreen instanceof GenericContainerScreen;
-                if (!is && ticksInStep == 25) { // MTN-LOGIC-005 join-race retry: after the initial
+                if (!is && ticksInStep >= 25 && reopenAttempts < 3) { // MTN-LOGIC-005 join-race retry: after the initial
                     // PlayerScreenHandler sync, close + re-open once so the already-joined client
                     // picks up the screen (fresh per-run world joins asynchronously).
                     MtnTeChecks.onServer(server, () -> { sp.closeHandledScreen(); return true; });
@@ -138,9 +140,10 @@ public final class MtnGuiChecks {
                                 + " serverHandler=" + sp.currentScreenHandler.getClass().getSimpleName() + " rows=6?" + rowsOk);
                         return r != ActionResult.PASS && rowsOk;
                     });
+                    reopenAttempts++;
                     ticksInStep = 0;
                 }
-                if (is || ticksInStep > 40) {
+                if (is || ticksInStep > 40 || reopenAttempts >= 3) {
                     GenericContainerScreen scr = mc.currentScreen instanceof GenericContainerScreen
                             ? (GenericContainerScreen) mc.currentScreen : null;
                     boolean rowsOk = scr != null && scr.getScreenHandler().getRows() == 6;
@@ -198,18 +201,30 @@ public final class MtnGuiChecks {
                         "transferSlot from the proxy-BE slot 0 did not move the 5 iron ingots to the player inventory (container->player broken)",
                         () -> out);
                 boolean back = MtnTeChecks.onServer(server, () -> {
-                    if (!(sp.currentScreenHandler instanceof GenericContainerScreenHandler)) {
-                        log("gui1211: transfer BACK handler lost ("
-                                + (sp.currentScreenHandler == null ? "null" : sp.currentScreenHandler.getClass().getSimpleName()) + ")");
-                        return false;
+                    // Join-race: the server handler may have reverted to PlayerScreenHandler between the
+                    // atomic OUT and this BACK (client close-packet); re-open once (sanctioned test-only).
+                    for (int attempt = 0; attempt < 2; attempt++) {
+                        if (!(sp.currentScreenHandler instanceof GenericContainerScreenHandler)) {
+                            sp.closeHandledScreen();
+                            ((MtnProxyBlock) proxyBlock).onUse(world.getBlockState(at), world, at, sp, null);
+                        }
+                        if (sp.currentScreenHandler instanceof GenericContainerScreenHandler h2) {
+                            int found = findIronInPlayerSlots(h2);
+                            if (found >= 0) {
+                                h2.quickMove(sp, found); // player -> container
+                                ItemStack s0 = be.getStack(0);
+                                if (!s0.isEmpty() && s0.getCount() == 5 && s0.getItem() == Items.IRON_INGOT) {
+                                    log("gui1211: transfer BACK ok (attempt=" + attempt + ") -> BE0 "
+                                            + MtnTeChecks.describe(s0));
+                                    return true;
+                                }
+                            }
+                        }
+                        log("gui1211: transfer BACK attempt " + attempt + " retry (handler="
+                                + (sp.currentScreenHandler == null ? "null" : sp.currentScreenHandler.getClass().getSimpleName())
+                                + ")");
                     }
-                    GenericContainerScreenHandler h = (GenericContainerScreenHandler) sp.currentScreenHandler;
-                    int found = findIronInPlayerSlots(h);
-                    if (found < 0) return false;
-                    h.quickMove(sp, found); // player -> container
-                    ItemStack s0 = be.getStack(0);
-                    log("gui1211: transfer BACK from player slot " + found + " -> BE0 " + MtnTeChecks.describe(s0));
-                    return !s0.isEmpty() && s0.getCount() == 5 && s0.getItem() == Items.IRON_INGOT;
+                    return false;
                 });
                 PhantomSelftest.checkE("gui1211.transfer_roundtrip",
                         "transferSlot back did not restore the 5 iron ingots in the proxy-BE slot 0 (player->container broken)",
@@ -245,7 +260,7 @@ public final class MtnGuiChecks {
             }
             case 10: { // wait for client screen to re-open, screenshot again
                 boolean is = mc.currentScreen instanceof GenericContainerScreen;
-                if (!is && ticksInStep == 25) { // MTN-LOGIC-005 join-race retry (reopen window)
+                if (!is && ticksInStep >= 25 && reopenAttempts < 3) { // MTN-LOGIC-005 join-race retry (reopen window)
                     MtnTeChecks.onServer(server, () -> { sp.closeHandledScreen(); return true; });
                     MtnTeChecks.onServer(server, () -> {
                         ActionResult r = ((MtnProxyBlock) proxyBlock).onUse(world.getBlockState(at), world, at, sp, null);
@@ -253,9 +268,10 @@ public final class MtnGuiChecks {
                                 + (sp.currentScreenHandler == null ? "null" : sp.currentScreenHandler.getClass().getSimpleName()));
                         return r != ActionResult.PASS && sp.currentScreenHandler instanceof GenericContainerScreenHandler;
                     });
+                    reopenAttempts++;
                     ticksInStep = 0;
                 }
-                if (is || ticksInStep > 40) {
+                if (is || ticksInStep > 40 || reopenAttempts >= 3) {
                     log("gui1211: reopen client currentScreen=" + (mc.currentScreen == null ? "null" : mc.currentScreen.getClass().getSimpleName()));
                     PhantomSelftest.checkE("gui1211.reopen_screen",
                             "the client did not render the GenericContainerScreen again after close+reopen",

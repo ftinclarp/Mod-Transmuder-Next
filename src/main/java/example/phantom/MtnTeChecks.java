@@ -1600,8 +1600,17 @@ public final class MtnTeChecks {
                             if (upgrade == null) return false;
                             sp.setStackInHand(Hand.MAIN_HAND, new ItemStack(upgrade, 1).copy());
                             boolean beforeEmpty = sp.getMainHandStack().isEmpty();
-                            MtnLogicBridge.dispatchOnUse(chestProxy, sp, at.getX(), at.getY(), at.getZ(),
-                                    1, 0.5f, 0.5f, 0.5f, sp.getMainHandStack());
+                            // REAL right-click through the full 1.21.1 interaction path (item useOnBlock
+                            // -> MtnProxyBlock.onUse -> dispatchRealClick -> dispatchOnUse), exactly like
+                            // the manual windowed client.
+                            BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(at).add(0.5, 0.5, 0.5),
+                                    Direction.UP, at, false);
+                            try {
+                                sp.interactionManager.interactBlock(sp, world, sp.getMainHandStack(),
+                                        Hand.MAIN_HAND, hit);
+                            } catch (Throwable t2) {
+                                log("dev.shadow: interactBlock threw: " + t2.getMessage());
+                            }
                             boolean consumed = !beforeEmpty && sp.getMainHandStack().isEmpty();
                             boolean tierOk = "gold".equalsIgnoreCase(mb.getChestTier())
                                     && mb.getInvSize() == 81 && mb.size() == 81;
