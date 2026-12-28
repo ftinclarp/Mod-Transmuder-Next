@@ -1622,7 +1622,29 @@ public final class MtnTeChecks {
                             } catch (Throwable t) { }
                             log("dev.shadow: stub consumed=" + consumed + " tier" + mb.getChestTier() + "/" + mb.getInvSize()
                                     + " meta=1?" + metaOk);
-                            return consumed && tierOk && metaOk;
+                            // Real flush save + read back the on-disk proxy BE (persist proof in the
+                            // real client run — same dispatch path as the driven e2e).
+                            boolean diskOk = false;
+                            try {
+                                server.saveAll(false, true, false);
+                                int cx = at.getX() >> 4, cz = at.getZ() >> 4;
+                                java.nio.file.Path region = server.getSavePath(WorldSavePath.ROOT).resolve("region")
+                                        .resolve("r." + (cx >> 5) + "." + (cz >> 5) + ".mca");
+                                NbtCompound chunk = readChunkNbt(region, cx & 31, cz & 31);
+                                if (chunk != null) {
+                                    NbtList bes = chunk.getList("block_entities", NbtElement.COMPOUND_TYPE);
+                                    for (int i = 0; i < bes.size(); i++) {
+                                        NbtCompound b = bes.getCompound(i);
+                                        if (b.getInt("x") == at.getX() && b.getInt("y") == at.getY() && b.getInt("z") == at.getZ()) {
+                                            diskOk = "gold".equals(b.getString("MtnChestTier")) && b.getInt("MtnInvSize") == 81;
+                                        }
+                                    }
+                                }
+                            } catch (Throwable tt) {
+                                log("dev.shadow: persist check threw: " + tt.getMessage());
+                            }
+                            log("dev.shadow: onDisk(gold,81)=" + diskOk);
+                            return consumed && tierOk && metaOk && diskOk;
                         } catch (Throwable t) {
                             log("dev.shadow: stub check threw: " + t.getMessage());
                             return false;

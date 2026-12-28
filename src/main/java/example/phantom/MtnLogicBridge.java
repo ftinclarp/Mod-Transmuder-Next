@@ -440,17 +440,21 @@ public final class MtnLogicBridge {
                 pitchF.setFloat(player, pitch);
             } catch (Exception ignore) { }
 
-            // Set main hand item from 1.21.1 item
+            // Set main hand item from the resolved 1.7.10 item (ItemStack.create() does not exist on
+            // the layer; construct new ItemStack(item, 1) so getMainHandStack() is NOT null).
             try {
                 Class<?> playerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
                 Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
-                // For now, set an empty stack — real conversion needs phantom CL item lookup
-                Object emptyStack = itemStackCl.getMethod("create").invoke(null);
-                playerCl.getMethod("setCurrentItemOrArmor", int.class, itemStackCl)
-                        .invoke(player, 0, emptyStack);
-                LOG.info("phantom.logic: player stub with main hand item (best-effort)");
-            } catch (Exception ignore) {
-                LOG.warn("phantom.logic: could not set main hand item on player stub: " + ignore.getMessage());
+                Class<?> itemCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item");
+                Object item1710 = resolveItemFrom1211(mainHandItem1211, cl);
+                if (item1710 != null) {
+                    Object heldStack = itemStackCl.getConstructor(itemCl, int.class).newInstance(item1710, 1);
+                    playerCl.getMethod("setCurrentItemOrArmor", int.class, itemStackCl)
+                            .invoke(player, 0, heldStack);
+                    LOG.info("phantom.logic: player stub main hand = " + item1710.getClass().getSimpleName() + " x1");
+                }
+            } catch (Exception e) {
+                LOG.warn("phantom.logic: could not set main hand item on player stub: " + e.getMessage());
             }
 
             return player;

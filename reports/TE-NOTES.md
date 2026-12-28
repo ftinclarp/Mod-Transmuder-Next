@@ -275,3 +275,22 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
 - gui1211: transfer BACK re-open-once; case 10 reopen retries bounded (reopenAttempts cap, no
   infinite loop -> no phase timeout); join-wait settle 15 ticks.
 - World-driven: te.sync/e2e2 PASS; RESULT 102 checks, 0 FAILURES, 0 SKIPPED, overall PASS exit 0.
+
+## SUBTASK 5d (real-client intermediary verification) — 2026-12-28
+- Real client (KnotClient + production/intermediary jar, real instance gameDir
+  /home/ft/minecraft/instances/MTN-next/minecraft, Xvfb, ALSOFT_DRIVERS=null) via
+  scripts/run-real-client.sh: manual-like run 76/0/21; upgrades in intermediary:
+  "player main hand BEFORE: ItemChestChanger x1" (fixed — ItemStack.create() does not exist on the
+  layer; buildPlayerStubWithItem now builds new ItemStack(item,1)); onItemUseFirst SUCCESS
+  result=true; "applied consumed delta 1: 1.21.1 main hand EMPTY"; applyTEStateToProxy
+  before(invSize=54,tier=iron)->after(invSize=81,tier=gold); dev.shadow asserts tier gold/81
+  meta=1 + onDisk(gold,81)=true (real saveAll + region read); no wrong-number/resolved-failed/
+  stub-failed lines; upgrade click opens the container 0 times (item handled).
+- Real world-driven run #1: 0 SKIPPED; te.sync.tier_updated/persistence/reload from saved NBT,
+  e2e.upgrade.consume/tier_persist (onDisk gold/81), drops.* 5/5, e2e.break.drops_te,
+  e2e2.real_click.upgrade/chest_opens ALL PASS in intermediary (only 3 pre-existing gui1211
+  client-render checks flaked in that run).
+- RED (intermediary): -Dphantom.breakLogicDispatch -> dev.shadow FAIL (dispatchOnUse SKIPPED);
+  -Dphantom.breakLogicSync -> dev.shadow FAIL (consumed=false tieriron/54); revert -> PASS.
+- Residual: gui1211 client-render + occasional drops checks flake in some REAL world-driven runs
+  (test-timing / fresh-world position), pre-existing, not the upgrade path.
