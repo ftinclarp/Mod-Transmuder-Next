@@ -3,6 +3,7 @@ package example.phantom;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.rendereregistry.v1.BlockEntityRendererRegistry;
 import net.minecraft.client.gui.screen.TitleScreen;
 import net.minecraft.client.render.block.entity.ChestBlockEntityRenderer;
@@ -44,6 +45,15 @@ public class PhantomBridgeClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        // MTN-LOGIC-006 warm-up: create the 1.7.10 shadow world / stub as soon as the client joins a
+        // world, so a naturally-placed chest's placement hook does not stall on lazy shadow bootstrap.
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+            try {
+                MtnLogicBridge.warmUpShadowWorld();
+            } catch (Throwable t) {
+                LOG.warn("phantom.logic: world-join shadow warm-up failed (swallowed): " + t.getMessage());
+            }
+        });
         // MTN-VISUAL-002: register the generated pack as an ALWAYS_ENABLED builtin pack at client
         // init, i.e. BEFORE the first resource reload/bake (not from CLIENT_STARTED).
         MtnVisual.installPack();

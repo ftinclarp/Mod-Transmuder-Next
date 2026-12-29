@@ -805,9 +805,9 @@ public final class MtnTeChecks {
 
                     // Place the real iron chest in the shadow world at the same position (meta 0).
                     worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
-                            .invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ(), icBlock1710, 0, 3);
+                            .invoke(shadowWorld, pos.getX(), MtnLogicBridge.mapY1710(pos.getY()), pos.getZ(), icBlock1710, 0, 3);
                     Object shadowTe = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
-                            .invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ());
+                            .invoke(shadowWorld, pos.getX(), MtnLogicBridge.mapY1710(pos.getY()), pos.getZ());
                     if (shadowTe == null) {
                         log("te.sync: shadow TE still null after placing iron chest at " + pos);
                         return false;
@@ -815,7 +815,7 @@ public final class MtnTeChecks {
                     Class<?> invCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.IInventory");
                     shadowSizeBeforeRef[0] = ((Number) invCl.getMethod("getSizeInventory").invoke(shadowTe)).intValue();
                     int shadowMetaBefore = ((Number) worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class)
-                            .invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ())).intValue();
+                            .invoke(shadowWorld, pos.getX(), MtnLogicBridge.mapY1710(pos.getY()), pos.getZ())).intValue();
                     shadowTierBeforeRef[0] = MtnLogicBridge.resolveShadowTier(shadowTe, shadowMetaBefore, cl);
                     log("te.sync: shadow iron chest placed: meta=" + shadowMetaBefore + " invSize="
                             + shadowSizeBeforeRef[0] + " tier=" + shadowTierBeforeRef[0]);
@@ -845,10 +845,10 @@ public final class MtnTeChecks {
 
                     // Snapshot shadow TE AFTER the upgrade.
                     Object teAfter = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
-                            .invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ());
+                            .invoke(shadowWorld, pos.getX(), MtnLogicBridge.mapY1710(pos.getY()), pos.getZ());
                     if (teAfter != null) {
                         shadowMetaAfterRef[0] = ((Number) worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class)
-                                .invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ())).intValue();
+                                .invoke(shadowWorld, pos.getX(), MtnLogicBridge.mapY1710(pos.getY()), pos.getZ())).intValue();
                         shadowSizeAfterRef[0] = ((Number) invCl.getMethod("getSizeInventory").invoke(teAfter)).intValue();
                         shadowTierAfterRef[0] = MtnLogicBridge.resolveShadowTier(teAfter, shadowMetaAfterRef[0], cl);
                         log("te.sync: shadow TE AFTER upgrade: meta=" + shadowMetaAfterRef[0] + " invSize="
@@ -1069,9 +1069,9 @@ public final class MtnTeChecks {
                                 Object shadowWorld = MtnLogicBridge.getPhantomWorldServer();
                                 Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
                                 worldCl.getMethod("setBlockToAir", int.class, int.class, int.class)
-                                        .invoke(shadowWorld, at.getX(), at.getY(), at.getZ());
+                                        .invoke(shadowWorld, at.getX(), MtnLogicBridge.mapY1710(at.getY()), at.getZ());
                                 Object te = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
-                                        .invoke(shadowWorld, at.getX(), at.getY(), at.getZ());
+                                        .invoke(shadowWorld, at.getX(), MtnLogicBridge.mapY1710(at.getY()), at.getZ());
                                 shadowClean = te == null;
                             } catch (Throwable t) {
                                 shadowClean = false;
@@ -1316,7 +1316,7 @@ public final class MtnTeChecks {
                             return false;
                         }
                         worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
-                                .invoke(shadowWorld, at.getX(), at.getY(), at.getZ(), icBlock1710, 0, 3);
+                                .invoke(shadowWorld, at.getX(), MtnLogicBridge.mapY1710(at.getY()), at.getZ(), icBlock1710, 0, 3);
                         // E1: give the upgrade to the 1.21.1 ServerPlayer main hand + dispatch through the bridge.
                         ServerPlayerEntity player = server.getPlayerManager().getPlayerList().get(0);
                         if (player == null) {
@@ -1415,7 +1415,7 @@ public final class MtnTeChecks {
                         Object sw = MtnLogicBridge.getPhantomWorldServer();
                         Class<?> wc = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
                         int meta = ((Number) wc.getMethod("getBlockMetadata", int.class, int.class, int.class)
-                                .invoke(sw, at.getX(), at.getY(), at.getZ())).intValue();
+                                .invoke(sw, at.getX(), MtnLogicBridge.mapY1710(at.getY()), at.getZ())).intValue();
                         metaOk = meta == 1;
                     } catch (Throwable t) {
                         log("te.e2e: shadow meta read failed: " + t.getMessage());
@@ -1468,7 +1468,7 @@ public final class MtnTeChecks {
                         Object sw = MtnLogicBridge.getPhantomWorldServer();
                         Class<?> wc = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
                         Object te = wc.getMethod("getTileEntity", int.class, int.class, int.class)
-                                .invoke(sw, at.getX(), at.getY(), at.getZ());
+                                .invoke(sw, at.getX(), MtnLogicBridge.mapY1710(at.getY()), at.getZ());
                         shadowClear = te == null;
                     } catch (Throwable t) {
                         log("te.e2e: shadow ghost read failed: " + t.getMessage());
@@ -1536,7 +1536,7 @@ public final class MtnTeChecks {
                             Object sw = MtnLogicBridge.getPhantomWorldServer();
                             Class<?> wc = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
                             Object te = wc.getMethod("getTileEntity", int.class, int.class, int.class)
-                                    .invoke(sw, at.getX(), at.getY(), at.getZ());
+                                    .invoke(sw, at.getX(), MtnLogicBridge.mapY1710(at.getY()), at.getZ());
                             shadowClear = te == null;
                         } catch (Throwable t) {
                             log("te.e2e: shadow coherence read failed: " + t.getMessage());
@@ -1623,7 +1623,7 @@ public final class MtnTeChecks {
                             boolean metaOk = false;
                             try {
                                 int meta = ((Number) worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class)
-                                        .invoke(shadowWorld, at.getX(), at.getY(), at.getZ())).intValue();
+                                        .invoke(shadowWorld, at.getX(), MtnLogicBridge.mapY1710(at.getY()), at.getZ())).intValue();
                                 metaOk = meta == 1;
                             } catch (Throwable t) { }
                             log("dev.shadow: stub consumed=" + consumed + " itemPathHandled=" + itemPath
@@ -1704,7 +1704,7 @@ public final class MtnTeChecks {
                         boolean metaOk = false;
                         try {
                             int meta = ((Number) worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class)
-                                    .invoke(MtnLogicBridge.getPhantomWorldServer(), at.getX(), at.getY(), at.getZ())).intValue();
+                                    .invoke(MtnLogicBridge.getPhantomWorldServer(), at.getX(), MtnLogicBridge.mapY1710(at.getY()), at.getZ())).intValue();
                             metaOk = meta == 1;
                         } catch (Throwable t) { }
                         boolean containerNotOpened = !(sp.currentScreenHandler instanceof net.minecraft.screen.GenericContainerScreenHandler);
@@ -1771,6 +1771,56 @@ public final class MtnTeChecks {
                     }
                 }));
 
+        // MTN-LOGIC-006 (negative-Y natural placement): a fresh Superflat world places blocks at NEGATIVE
+        // 1.21.1 Y, which is OUT OF the 1.7.10 shadow world's 0..255 range. The single generic Y mapping
+        // (mapY1710) must make the placement hook materialize the shadow TE there. NO pre-stage (no proxy
+        // BE config, no manual shadow setBlock): only MtnProxyBlock.onBlockAdded -> materializeShadowAt.
+        // MUST FAIL before the Y-mapping fix and under -Dphantom.breakYMapping=true (item path sees no
+        // shadow TE -> falls back -> itemPathHandled=false).
+        c.checkE("e2e2.real_click.negative_y_natural",
+                "REAL right-click with the upgrade on a NATURALLY-placed proxy at NEGATIVE 1.21.1 Y (y=-60) did not run the item path (onItemUseFirst SUCCESS through the generic Y mapping, gold/81) — -Dphantom.breakYMapping RED proof",
+                () -> onServer(server, () -> {
+                    try {
+                        ServerPlayerEntity sp = server.getPlayerManager().getPlayerList().get(0);
+                        if (sp == null) return false;
+                        BlockPos at = pickSurfacePos(world, sp.getBlockPos(),
+                                (float) Math.toRadians(sp.getYaw()) + (float) Math.PI / 4, 2, 5);
+                        at = new BlockPos(at.getX(), -60, at.getZ());   // NEGATIVE Y, superflat-style; 1.21.1 range is -64..320
+                        // clear any leftover block at the pos so the placed proxy BE starts fresh
+                        // (iron/54 from the captured block facts), not a stale state from a prior run.
+                        world.setBlockState(at, net.minecraft.block.Blocks.AIR.getDefaultState(), 3);
+                        world.setBlockState(at, chestProxy.getDefaultState(), 3);   // fires onBlockAdded -> placement hook
+                        BlockEntity be = world.getBlockEntity(at);
+                        if (!(be instanceof MtnProxyBlockEntity mb)) {
+                            log("te.realclick.negY: proxy BE missing at " + at);
+                            return false;
+                        }
+                        log("te.realclick.negY: placed at " + at + " freshBE tier=" + mb.getChestTier()
+                                + " inv=" + mb.getInvSize() + " mappedY=" + MtnLogicBridge.mapY1710(at.getY()));
+                        net.minecraft.item.Item upgrade = Registries.ITEM.get(Identifier.of("ironchest", "irongoldupgrade"));
+                        if (upgrade == null) return false;
+                        sp.setStackInHand(Hand.MAIN_HAND, new ItemStack(upgrade, 1).copy());
+                        boolean beforeEmpty = sp.getMainHandStack().isEmpty();
+                        BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(at).add(0.5, 0.5, 0.5), Direction.UP, at, false);
+                        try {
+                            sp.interactionManager.interactBlock(sp, world, sp.getMainHandStack(), Hand.MAIN_HAND, hit);
+                        } catch (Throwable t) {
+                            log("te.realclick.negY: interactBlock threw: " + t.getMessage());
+                        }
+                        boolean consumed = !beforeEmpty && sp.getMainHandStack().isEmpty();
+                        boolean itemPath = MtnLogicBridge.lastItemOnUseFirstHandled();
+                        boolean tierOk = "gold".equalsIgnoreCase(mb.getChestTier()) && mb.getInvSize() == 81 && mb.size() == 81;
+                        boolean containerNotOpened = !(sp.currentScreenHandler instanceof net.minecraft.screen.GenericContainerScreenHandler);
+                        log("te.realclick.negY: at=" + at + " consumed=" + consumed + " itemPathHandled=" + itemPath
+                                + " tier=" + mb.getChestTier() + "/" + mb.getInvSize()
+                                + " containerNotOpened=" + containerNotOpened
+                                + " mappedY=" + MtnLogicBridge.mapY1710(at.getY()));
+                        return consumed && itemPath && tierOk && containerNotOpened;
+                    } catch (Throwable t) {
+                        log("te.realclick.negY: check threw: " + t.getMessage());
+                        return false;
+                    }
+                }));
     }
 
         public static void container(MinecraftClient mc, Checker c) {

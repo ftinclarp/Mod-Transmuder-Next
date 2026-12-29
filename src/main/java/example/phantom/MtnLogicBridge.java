@@ -63,11 +63,36 @@ public final class MtnLogicBridge {
     private static volatile AtomicBoolean placementHookEnabled = new AtomicBoolean(
             !"true".equalsIgnoreCase(System.getProperty("phantom.breakPlacementHook", "false")));
     public static boolean isPlacementHookEnabled() { return placementHookEnabled.get(); }
+    /** Redisable via {@code -Dphantom.breakYMapping=true} (RED proof for the negative-Y natural
+     *  placement check): when set, the Y mapping falls back to identity, so a 1.21.1 negative Y is
+     *  out of the 1.7.10 range (0..255) and the shadow block/TE cannot be materialized. */
+    private static volatile AtomicBoolean breakYMapping = new AtomicBoolean(
+            "true".equalsIgnoreCase(System.getProperty("phantom.breakYMapping", "false")));
+    public static boolean isYMappingBroken() { return breakYMapping.get(); }
+    /** THE single generic Y mapping between the 1.21.1 world (-64..320) and the 1.7.10 shadow world
+     *  (0..255). Constant Y offset with round-trip inverse; deterministic/idempotent; X/Z are used
+     *  as-is. ONE place only — every bridge shadow block/TE access routes through this. No per-mod
+     *  constants. {@code -Dphantom.breakYMapping=true} forces identity (negative-Y RED). */
+    public static final int SHADOW_Y_OFFSET = 80;
+    public static int mapY1710(int y1211) {
+        if (breakYMapping.get()) return y1211;
+        int m = y1211 + SHADOW_Y_OFFSET;
+        return Math.max(0, Math.min(255, m));
+    }
+    public static int mapYBack(int y1710) {
+        if (breakYMapping.get()) return y1710;
+        return y1710 - SHADOW_Y_OFFSET;
+    }
     /** True when the LAST dispatchOnUse's ITEM path (1.7.10 onItemUseFirst) actually returned true —
      *  distinguishes "the item consumed/handled the click" from "the Block.onBlockActivated fallback
      *  handled/carried it". Set false on every dispatch start, true only on the item-success branch. */
     private static volatile boolean lastItemOnUseFirstHandled = false;
     public static boolean lastItemOnUseFirstHandled() { return lastItemOnUseFirstHandled; }
+    /** Per-physical-click dispatch diagnostic counter: increments on EVERY dispatchOnUse entry. If two
+     *  entries share the same 1.21.1 world time, that is evidence of a duplicate event (client packet +
+     *  server re-entry) — logged, not chased (no duplicate is currently evidenced). */
+    private static volatile int clickDispatchCount = 0;
+    public static int clickDispatchCount() { return clickDispatchCount; }
     /** At most ONE Unsafe-stub IntegratedServer may exist per JVM (shared MinecraftServer/FML statics);
      *  a pending one blocks re-entry so te.open/onUse cannot pile up parallel "ShadowWorld" servers. */
     private static volatile boolean shadowStubInFlight = false;
@@ -343,6 +368,18 @@ public final class MtnLogicBridge {
         return createShadowServer(cl, mc);
     }
 
+    /** World-join warm-up: create the 1.7.10 shadow world / stub at world join instead of at the first
+     *  block placement or click, so the first natural interaction is not stalled by shadow bootstrap
+     *  ("Can't keep up! ... ticks behind"). No-op when the runtime is not active yet. Idempotent. */
+    public static void warmUpShadowWorld() {
+        ClassLoader cl = phantomCL;
+        if (cl == null) return;
+        ensureShadowWorld(cl);
+        if (phantomWorldServer != null) {
+            LOG.info("phantom.logic: shadow world warmed up at world join (" + phantomWorldServer.getClass().getSimpleName() + ")");
+        }
+    }
+
     /** Restore the shadow refs a test temporarily replaced (driven world vs forced stub). */
     public static void restoreShadowRefs(Object server, Object world) {
         phantomServer = server;
@@ -484,7 +521,7 @@ public final class MtnLogicBridge {
         try {
             Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
             return worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
-                    .invoke(phantomWorldServer, x, y, z);
+                    .invoke(phantomWorldServer, x, mapY1710(y), z);
         } catch (Throwable t) {
             return null;
         }
@@ -492,34 +529,38 @@ public final class MtnLogicBridge {
 
     /**
      * Materialize the 1.7.10 shadow block (+ TileEntity where the bridged 1.7.10 block has one) at the
-     * proxy's raw coords, then sync the 1.21.1 proxy BE (tier/invSize) from it. Idempotent: when the
-     * shadow already carries a block at that pos it is NOT re-set (the existing TE/contents are kept),
-     * only the proxy BE is synced. Generic — the 1.7.10 counterpart is resolved from the 1.21.1 registry
-     * id, no hardcoded names. RED: -Dphantom.breakPlacementHook=true.
+     * proxy's coords, then sync the 1.21.1 proxy BE (tier/invSize) from it. {@code (x,y,z)} are the
+     * 1.21.1 coords; the shadow position uses {@code y -> mapY1710(y)} (the single generic mapping),
+     * keeping X/Z as-is. Idempotent: when the shadow already carries this block it is NOT re-set (the
+     * existing TE/contents are kept) — logs ONCE per actual placement; only the proxy BE sync repeats.
+     * Generic — the 1.7.10 counterpart is resolved from the 1.21.1 registry id, no hardcoded names.
+     * RED: -Dphantom.breakPlacementHook=true (skip) / -Dphantom.breakYMapping=true (identity Y -> the
+     * negative-Y natural check can fail non-tautologically).
      *
      * @return the 1.7.10 shadow TE at the pos after the call, or null.
      */
     public static Object materializeShadowAt(int x, int y, int z, Object proxyBlock1211, net.minecraft.world.World world1211) {
+        int sy = mapY1710(y);
+        String at = "(" + x + "," + y + "," + z + ")->shadow(" + x + "," + sy + "," + z + ")";
         if (!placementHookEnabled.get()) {
-            LOG.info("phantom.logic: materializeShadow SKIPPED (-Dphantom.breakPlacementHook=true) at ("
-                    + x + "," + y + "," + z + ")");
+            LOG.info("phantom.logic: materializeShadow SKIPPED (-Dphantom.breakPlacementHook=true) at " + at);
             return null;
         }
         ClassLoader cl = phantomCL;
-        if (cl == null) { LOG.info("phantom.logic: materializeShadow no phantomCL at (" + x + "," + y + "," + z + ")"); return null; }
+        if (cl == null) { LOG.info("phantom.logic: materializeShadow no phantomCL at " + at); return null; }
         ensureShadowWorld(cl);
-        if (phantomWorldServer == null) { LOG.info("phantom.logic: materializeShadow no shadow world at (" + x + "," + y + "," + z + ")"); return null; }
+        if (phantomWorldServer == null) { LOG.info("phantom.logic: materializeShadow no shadow world at " + at); return null; }
         if (proxyBlock1211 == null) return null;
         try {
             String blockFullName = resolve1710BlockFullName(proxyBlock1211);
             if (blockFullName == null || blockFullName.isEmpty()) {
-                LOG.info("phantom.logic: materializeShadow no block full name for " + proxyBlock1211 + " at (" + x + "," + y + "," + z + ")");
+                LOG.info("phantom.logic: materializeShadow no block full name for " + proxyBlock1211 + " at " + at);
                 return null;
             }
             String[] split = blockFullName.split(":", 2);
             Object block = findBlockCaseInsensitive(cl, split[0], split.length > 1 ? split[1] : blockFullName);
             if (block == null) {
-                LOG.info("phantom.logic: materializeShadow 1.7.10 block not found for " + blockFullName + " at (" + x + "," + y + "," + z + ")");
+                LOG.info("phantom.logic: materializeShadow 1.7.10 block not found for " + blockFullName + " at " + at);
                 return null;
             }
             if (phantomWorldServer == null) return null;
@@ -527,7 +568,7 @@ public final class MtnLogicBridge {
             Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
             Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
             Object curBlock = worldCl.getMethod("getBlock", int.class, int.class, int.class)
-                    .invoke(phantomWorldServer, x, y, z);
+                    .invoke(phantomWorldServer, x, sy, z);
             boolean already = false;
             if (curBlock != null) {
                 try {
@@ -537,16 +578,23 @@ public final class MtnLogicBridge {
                 } catch (Throwable ignore) { }
             }
             // Idempotent: only setBlock when the shadow does not already carry this block (keeps an
-            // existing TE/contents intact across re-placements and chunk loads).
+            // existing TE/contents intact across re-placements and chunk loads). Log the setBlock
+            // boolean so a failed write (Y out of 1.7.10 0..255 range, chunk not loaded) is VISIBLE.
+            boolean setOk = true;
             if (!already) {
-                worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
-                        .invoke(phantomWorldServer, x, y, z, block, 0, 3);
-                LOG.info("phantom.logic: materializeShadow setBlock " + blockFullName + " at (" + x + "," + y + "," + z + ")");
+                Object ret = worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
+                        .invoke(phantomWorldServer, x, sy, z, block, 0, 3);
+                setOk = !(ret instanceof Boolean) || (Boolean) ret;
+                LOG.info("phantom.logic: materializeShadow setBlock " + blockFullName + " at " + at
+                        + " returned " + setOk);
+            } else {
+                LOG.info("phantom.logic: materializeShadow already present (no setBlock) at " + at);
             }
 
             Object te = shadowTileEntityAt(x, y, z, cl);
-            LOG.info("phantom.logic: placement shadow TE at (" + x + "," + y + "," + z + "): found="
-                    + (te == null ? "null" : te.getClass().getSimpleName()));
+            LOG.info("phantom.logic: placement shadow TE at " + at + ": found="
+                    + (te == null ? "null" : te.getClass().getSimpleName())
+                    + (te == null ? " (setOk=" + setOk + ", mappedY=" + sy + ")" : ""));
 
             // Sync the 1.21.1 proxy BE (tier/invSize) from the shadow TE so a naturally-placed proxy
             // chest is immediately correct (no lazy creation at activation time).
@@ -564,7 +612,7 @@ public final class MtnLogicBridge {
                     int meta = 0;
                     try {
                         meta = ((Number) worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class)
-                                .invoke(phantomWorldServer, x, y, z)).intValue();
+                                .invoke(phantomWorldServer, x, sy, z)).intValue();
                     } catch (Throwable ignore) { }
                     String tier = resolveShadowTier(te, meta, cl);
                     if (size > 0 && tier != null) {
@@ -611,6 +659,11 @@ public final class MtnLogicBridge {
         // Always increment attempt counter
         dispatchAttempted++;
         lastItemOnUseFirstHandled = false;
+        clickDispatchCount++;
+        LOG.info("phantom.logic: dispatchOnUse ENTRY #" + clickDispatchCount
+                + " src=" + (mainHandItem1211 != null ? "item-use" : "block-use")
+                + " worldTime=" + (player1211 instanceof net.minecraft.entity.player.PlayerEntity
+                        ? ((net.minecraft.entity.player.PlayerEntity) player1211).getWorld().getTime() : -1L));
         if (!dispatchEnabled.get()) {
             LOG.info("phantom.logic: dispatchOnUse SKIPPED (-Dphantom.breakLogicDispatch=true)");
             return false;
@@ -689,7 +742,8 @@ public final class MtnLogicBridge {
                     int consumedBefore = stackSizeOf(stack, cl);
                     Method onItemUseFirst = itemCl.getMethod("onItemUseFirst",
                             itemStackCl, entityPlayerCl, worldCl, int.class, int.class, int.class, int.class, float.class, float.class, float.class);
-                    Object result = onItemUseFirst.invoke(item1710, stack, playerStub, shadowWorld, shadowX, shadowY, shadowZ, side, hitX, hitY, hitZ);
+                    Object result = onItemUseFirst.invoke(item1710, stack, playerStub, shadowWorld,
+                            shadowX, mapY1710(shadowY), shadowZ, side, hitX, hitY, hitZ);
 
                     // MTN-LOGIC-002: Snapshot main hand AFTER + the actually-consumed count (the mod
                     // shrinks the passed stack in place, so its size delta is the real consumption).
@@ -722,9 +776,15 @@ public final class MtnLogicBridge {
                         LOG.info("phantom.logic: dispatchOnUse onItemUseFirst SUCCESS for " + blockFullName + " -> result=true");
                         return true;
                     }
-                    LOG.info("phantom.logic: onItemUseFirst returned false — falling back to Block.onBlockActivated");
+                    Object fte = shadowTileEntityAt(x, y, z, cl);
+                    LOG.info("phantom.logic: onItemUseFirst returned false (TE="
+                            + (fte == null ? "null" : fte.getClass().getSimpleName())
+                            + ") — falling back to Block.onBlockActivated");
+                } else {
+                    LOG.info("phantom.logic: dispatchOnUse item path returned false (item not resolved; TE="
+                            + (shadowTileEntityAt(x, y, z, cl) == null ? "null" : shadowTileEntityAt(x, y, z, cl).getClass().getSimpleName())
+                            + "), falling back to block dispatch");
                 }
-                LOG.info("phantom.logic: dispatchOnUse item not found, falling back to block dispatch");
             }
 
             // --- Block dispatch: call Block.onBlockActivated ---
@@ -745,7 +805,7 @@ public final class MtnLogicBridge {
             // Place block in shadow world if not already there
             Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
             worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
-                    .invoke(shadowWorld, shadowX, shadowY, shadowZ, block, 0, 3);
+                    .invoke(shadowWorld, shadowX, mapY1710(shadowY), shadowZ, block, 0, 3);
 
             // Call Block.onBlockActivated
             Method onBlockActivated = blockCl.getMethod("onBlockActivated",
@@ -753,7 +813,7 @@ public final class MtnLogicBridge {
                     cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer"),
                     int.class, float.class, float.class, float.class);
             boolean activated = (Boolean) onBlockActivated.invoke(block,
-                    shadowWorld, shadowX, shadowY, shadowZ, playerStub, side, hitX, hitY, hitZ);
+                    shadowWorld, shadowX, mapY1710(shadowY), shadowZ, playerStub, side, hitX, hitY, hitZ);
 
             // MTN-LOGIC-002: Apply TE state changes to proxy BE
             int blockDelta = 0;
@@ -933,15 +993,16 @@ public final class MtnLogicBridge {
      */
     private static ShadowTEState snapshotShadowTEState(Object shadowWorld, int x, int y, int z, ClassLoader cl) {
         ShadowTEState snap = new ShadowTEState();
-        snap.tePos = new int[] { x, y, z };
+        snap.tePos = new int[] { x, mapY1710(y), z };
 
         try {
             Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+            int sy = mapY1710(y);
 
             // Block metadata
             try {
                 Method getBlockMetadata = worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class);
-                snap.blockMetadata = ((Number) getBlockMetadata.invoke(shadowWorld, x, y, z)).intValue();
+                snap.blockMetadata = ((Number) getBlockMetadata.invoke(shadowWorld, x, sy, z)).intValue();
             } catch (Exception ignore) {
                 snap.blockMetadata = 0;
             }
@@ -949,7 +1010,7 @@ public final class MtnLogicBridge {
             // TE state
             try {
                 Object te = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
-                        .invoke(shadowWorld, x, y, z);
+                        .invoke(shadowWorld, x, mapY1710(y), z);
                 if (te != null) {
                     try {
                         Class<?> invCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.IInventory");
@@ -1036,7 +1097,7 @@ public final class MtnLogicBridge {
 
             // Operate on the SAME raw shadow coordinates the upgrade/TE-state paths use (the real
             // 1.7.10 chest lives at the 1.21.1 coords), so an upgraded block's getDrops reflects it.
-            int[] sp = new int[] { x, y, z };
+            int[] sp = new int[] { x, mapY1710(y), z };
             Object shadowWorld = phantomWorldServer;
 
             // Get drops from the REAL 1.7.10 block at the shadow position when it already exists as
@@ -1270,7 +1331,7 @@ public final class MtnLogicBridge {
         try {
             ClassLoader cl = phantomCL;
             if (cl == null || phantomWorldServer == null) return;
-            int[] sp = new int[] { x, y, z };
+            int[] sp = new int[] { x, mapY1710(y), z };
             Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
             Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
             Object air = resolveAirBlock(blockCl);
@@ -1341,7 +1402,7 @@ public final class MtnLogicBridge {
             ClassLoader cl = phantomCL;
             if (cl == null) return false;
 
-            int[] sp = mapPosTo1710(x, y, z);
+            int[] sp = new int[] { x, mapY1710(y), z };
             Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
             Object te = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
                     .invoke(phantomWorldServer, sp[0], sp[1], sp[2]);
@@ -1388,7 +1449,7 @@ public final class MtnLogicBridge {
             ClassLoader cl = phantomCL;
             if (cl == null) return false;
 
-            int[] sp = mapPosTo1710(x, y, z);
+            int[] sp = new int[] { x, mapY1710(y), z };
             Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
             Object te = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
                     .invoke(phantomWorldServer, sp[0], sp[1], sp[2]);
@@ -1548,7 +1609,7 @@ public final class MtnLogicBridge {
     public static StateSnapshot takeShadowWorldSnapshot(int x, int y, int z, String blockFullName) {
         StateSnapshot snap = new StateSnapshot();
         snap.blockFullName = blockFullName;
-        snap.tePos = new int[] { x, y, z };
+        snap.tePos = new int[] { x, mapY1710(y), z };
 
         try {
             ClassLoader cl = phantomCL;
@@ -1560,7 +1621,7 @@ public final class MtnLogicBridge {
             // Block metadata
             try {
                 Method getBlockMetadata = worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class);
-                snap.blockMetadata = ((Number) getBlockMetadata.invoke(shadowWorld, x, y, z)).intValue();
+                snap.blockMetadata = ((Number) getBlockMetadata.invoke(shadowWorld, x, mapY1710(y), z)).intValue();
             } catch (Exception ignore) {
                 snap.blockMetadata = 0;
             }
@@ -1568,7 +1629,7 @@ public final class MtnLogicBridge {
             // TE state
             try {
                 Object te = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
-                        .invoke(shadowWorld, x, y, z);
+                        .invoke(shadowWorld, x, mapY1710(y), z);
                 if (te != null) {
                     // Get inventory size via IInventory.getSizeInventory()
                     try {
@@ -1666,7 +1727,7 @@ public final class MtnLogicBridge {
             // Block metadata
             try {
                 Method getBlockMetadata = worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class);
-                snap.blockMetadata = ((Number) getBlockMetadata.invoke(shadowWorld, x, y, z)).intValue();
+                snap.blockMetadata = ((Number) getBlockMetadata.invoke(shadowWorld, x, mapY1710(y), z)).intValue();
             } catch (Exception ignore) {
                 snap.blockMetadata = 0;
             }
@@ -1674,7 +1735,7 @@ public final class MtnLogicBridge {
             // TE state
             try {
                 Object te = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
-                        .invoke(shadowWorld, x, y, z);
+                        .invoke(shadowWorld, x, mapY1710(y), z);
                 if (te != null) {
                     try {
                         Class<?> invCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.IInventory");
@@ -1729,7 +1790,7 @@ public final class MtnLogicBridge {
             Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
             Object shadowWorld = phantomWorldServer;
             Object te = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
-                    .invoke(shadowWorld, x, y, z);
+                    .invoke(shadowWorld, x, mapY1710(y), z);
 
             if (te == null) return null;
 
@@ -1748,7 +1809,7 @@ public final class MtnLogicBridge {
             int metadata = 0;
             try {
                 Method getMeta = worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class);
-                metadata = ((Number) getMeta.invoke(shadowWorld, x, y, z)).intValue();
+                metadata = ((Number) getMeta.invoke(shadowWorld, x, mapY1710(y), z)).intValue();
             } catch (Exception ignore) { }
             String tier = resolveShadowTier(te, metadata, cl);
             if (tier != null) LOG.info("phantom.logic: getShadowWorldTeState at (" + x + "," + y + "," + z

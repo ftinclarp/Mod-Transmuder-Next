@@ -324,3 +324,31 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
   containerNotOpened=true onDisk(gold,81)=true. World-driven: RESULT 101 checks 0 FAILURES 0 SKIPPED.
 - RED: -Dphantom.breakPlacementHook=true -> dev.shadow FAIL (consumed=false itemPathHandled=false
   tieriron/54, "falling back") + e2e2.real_click.upgrade FAIL (itemPathHandled=false) — non-tautological.
+
+## MTN-LOGIC-007 (single generic Y mapping 1.21.1 <-> 1.7.10 shadow) — 2026-12-29
+- Real client (fresh 1.21.1 Superflat-style world) placed a proxy at NEGATIVE Y (y=-60); the 1.7.10
+  shadow world is 0..255, so setBlock at y=-60 failed -> no shadow TE -> onItemUseFirst false -> block
+  fallback (the earlier harness only ever used y=71/78/90, so this was not covered).
+- FIX: ONE generic mapping -- MtnLogicBridge.mapY1710 (constant offset 80, round-trip mapYBack,
+  clamped 0..255, X/Z as-is), RED -Dphantom.breakYMapping=true (identity). Applied at EVERY bridge
+  shadow block/TE access: placement hook, item-dispatch guard, materializeShadowAt, snapshot
+  (both helpers), dispatchOnUse item-path coords + block-onBlockActivated coords + fallback setBlock,
+  dispatchOnBreak/drops, clearShadowBlockAt, dispatchTickUpdate + syncInventory (unified off the old
+  mapPosTo1710 convention), MtnProxyBlockEntity.checkAndSyncShadowState, and every MtnTeChecks read/write.
+- Accompanying: warm-up creates the shadow world + stub at world join (ClientPlayConnectionEvents.JOIN ->
+  warmUpShadowWorld) so the first placement does not stall; materializeShadowAt now logs the mapped coords
+  + the setBlock boolean + reason (found=null with setOk/mappedY); idempotent materialize logs ONCE per
+  actual placement ("already present (no setBlock)" otherwise); per-physical-click diagnostic
+  "dispatchOnUse ENTRY #N src=... worldTime=..." (a duplicate event would share worldTime);
+  reworded the fallback message to "item path returned false (TE=<class|null>), falling back to block
+  dispatch" (the old "item not found" message was misleading).
+- Verified (real client, intermediary, fresh world): world-driven RESULT 102 checks 0 FAILURES 0 SKIPPED;
+  negative-Y natural check `(102,-60,-30)->shadow(102,20,-30) returned true`, freshBE tier=iron inv=54,
+  consumed=true itemPathHandled=true tier=gold/81 containerNotOpened=true; positives (te.sync/e2e/drops/
+  e2e2) unchanged; negatives all 0. RED: -Dphantom.breakYMapping=true -> `(102,-60,-40)->shadow(102,-60,-40)
+  returned false`, TE null, consumed=false itemPathHandled=false -> negY FAILS, positives stay green.
+- FML headless NPE on world exit (KNOWN, non-fatal): on server stop the 1.7.10 FML handler calls
+  FMLClientHandler.getServer -> this.client is null under the headless stub (stack:
+  ...FMLCommonHandler.handleServerStopped -> FMLClientHandler.serverStopped -> getServer, "this.client is
+  null" NPE). Fires only while the process is already shutting down; worlds are saved before stop; the
+  selftest exits via its own System.exit after this, so it never wedges the pipeline or loses data.

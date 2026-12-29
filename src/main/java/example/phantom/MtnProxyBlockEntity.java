@@ -350,8 +350,9 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
 
             Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
             Object shadowWorld = MtnLogicBridge.getPhantomWorldServer();
+            int sy = MtnLogicBridge.mapY1710(pos.getY());
             Object te = worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
-                    .invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ());
+                    .invoke(shadowWorld, pos.getX(), sy, pos.getZ());
             if (te == null) return false;
 
             // Read invSize
@@ -368,7 +369,7 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
             String newTier = null;
             try {
                 Method getMeta = worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class);
-                int meta = ((Number) getMeta.invoke(shadowWorld, pos.getX(), pos.getY(), pos.getZ())).intValue();
+                int meta = ((Number) getMeta.invoke(shadowWorld, pos.getX(), sy, pos.getZ())).intValue();
                 newTier = MtnLogicBridge.resolveShadowTier(te, meta, cl);
             } catch (Exception ignore) { }
 
