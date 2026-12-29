@@ -1137,13 +1137,20 @@ public final class MtnTeChecks {
                     mb.setStack(0, new ItemStack(Items.IRON_INGOT, 5));
                     mb.markDirty();
                     log("te.drops: staged iron x5 at " + at + " be=" + Registries.BLOCK.getId(world.getBlockState(at).getBlock()));
+                    // snapshot the box iron BEFORE the break (drop entities from earlier phases linger in
+                    // the real client and must not be counted): assert the DELTA this break contributes.
+                    int boxIronBefore = 0;
+                    for (net.minecraft.entity.ItemEntity e : world.getEntitiesByClass(net.minecraft.entity.ItemEntity.class,
+                            new net.minecraft.util.math.Box(at).expand(3, 3, 3), (net.minecraft.entity.ItemEntity e) -> true)) {
+                        if (e.getStack().isOf(Items.IRON_INGOT)) boxIronBefore += e.getStack().getCount();
+                    }
                     // break via the real 1.21.1 state-replacement path (fires onStateReplaced -> handleProxyBreak)
                     world.setBlockState(at, Blocks.AIR.getDefaultState(), 3);
                     chestAt[0] = at;
                     boolean blockAir = world.getBlockState(at).isAir();
                     boolean beGone = world.getBlockEntity(at) == null;
                     java.util.List<String> observed = MtnLogicBridge.lastDrop1710Ids();
-                    int iron = 0;
+                    int iron = -boxIronBefore;
                     for (net.minecraft.entity.ItemEntity e : world.getEntitiesByClass(net.minecraft.entity.ItemEntity.class,
                             new net.minecraft.util.math.Box(at).expand(3, 3, 3), (net.minecraft.entity.ItemEntity e) -> true)) {
                         if (e.getStack().isOf(Items.IRON_INGOT)) iron += e.getStack().getCount();
@@ -1428,13 +1435,21 @@ public final class MtnTeChecks {
                         log("te.e2e: chest proxy not at " + at);
                         return false;
                     }
+                    int boxIronBefore = 0;
+                    for (net.minecraft.entity.ItemEntity e : world.getEntitiesByClass(net.minecraft.entity.ItemEntity.class,
+                            new net.minecraft.util.math.Box(at).expand(4, 4, 4), (net.minecraft.entity.ItemEntity e) -> true)) {
+                        double dx = e.getX() - at.getX(), dy = e.getY() - at.getY(), dz = e.getZ() - at.getZ();
+                        if (dx * dx + dy * dy + dz * dz > 2.25) continue;
+                        ItemStack s = e.getStack();
+                        if (s.isOf(Items.IRON_INGOT)) boxIronBefore += s.getCount();
+                    }
                     world.setBlockState(at, Blocks.AIR.getDefaultState(), 3);
                     boolean blockAir = world.getBlockState(at).isAir();
                     boolean beGone = world.getBlockEntity(at) == null;
                     java.util.List<String> observed = MtnLogicBridge.lastDrop1710Ids();
                     boolean obsHasChest = !observed.isEmpty()
                             && observed.stream().anyMatch(id -> id.toLowerCase().contains("chest"));
-                    int iron = 0;
+                    int iron = -boxIronBefore;
                     boolean nbtOk = false;
                     for (net.minecraft.entity.ItemEntity e : world.getEntitiesByClass(net.minecraft.entity.ItemEntity.class,
                             new net.minecraft.util.math.Box(at).expand(4, 4, 4), (net.minecraft.entity.ItemEntity e) -> true)) {

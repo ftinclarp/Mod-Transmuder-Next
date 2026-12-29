@@ -294,3 +294,12 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
   -Dphantom.breakLogicSync -> dev.shadow FAIL (consumed=false tieriron/54); revert -> PASS.
 - Residual: gui1211 client-render + occasional drops checks flake in some REAL world-driven runs
   (test-timing / fresh-world position), pre-existing, not the upgrade path.
+
+## SUBTASK 6 — real-client drops check robustness (2026-12-29)
+- Real world-driven (intermediary) runs repeatedly failed drops.te_break_five_iron (ironDropped=15 vs 5)
+  and e2e.break.drops_te (iron=9 vs 7) although every other invariant held (blockAir/beGone/obsHasChest/
+  nbtPreserved/shadowClear all true, spawned1211=1, TE contents dropped). Root cause: dropped ItemEntities
+  from earlier phases linger near the box (no pickup/despawn in the real client), so the ABSOLUTE count was
+  polluted. Fix: snapshot the box iron BEFORE the break (same Box/1.5-blk filter) and assert the DELTA this
+  break contributes. -Dphantom.breakDrops RED still trips (delta==0). Real world-driven now: 101 checks,
+  1 FAILURE (gui1211 client-render flake) 0 SKIPPED.
