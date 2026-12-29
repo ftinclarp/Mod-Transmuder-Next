@@ -118,10 +118,16 @@ public final class PhantomSelftest implements ClientModInitializer {
                                             false, net.minecraft.world.Difficulty.NORMAL,
                                             true, new net.minecraft.world.GameRules(), dataConf),
                                     new net.minecraft.world.gen.GeneratorOptions(12345L, true, false),
-                                    regs -> new net.minecraft.world.dimension.DimensionOptionsRegistryHolder(
-                                            java.util.Map.of(
-                                                    net.minecraft.world.dimension.DimensionOptions.OVERWORLD,
-                                                    net.minecraft.world.gen.WorldPresets.getDefaultOverworldOptions(regs))),
+                                    // TURN-35 latency + fidelity: drive the selftest's 1.21.1 world as a
+                                    // SUPERFLAT world (same as the user's natural Superflat scenario). A
+                                    // default (overworld) world makes far-chunk generation take seconds on
+                                    // the server thread each time the harness places a chest at x~90-130,
+                                    // surfacing as "Can't keep up ... 15-25s behind"; superflat gen is
+                                    // near-instant, so the harness maps 1:1 to the user's fresh-Superflat
+                                    // verification (and its natural negative-Y placement).
+                                    regs -> regs.get(net.minecraft.registry.RegistryKeys.WORLD_PRESET)
+                                            .get(net.minecraft.world.gen.WorldPresets.FLAT)
+                                            .createDimensionsRegistryHolder(),
                                     null);
                             LOG.info("phantom.selftest: createAndStart() returned normally (server spawned; level.dat should be written)");
                         } catch (Throwable t) {

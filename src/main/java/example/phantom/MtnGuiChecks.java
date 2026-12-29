@@ -327,6 +327,9 @@ public final class MtnGuiChecks {
             if (repo == null) repo = new File(System.getProperty("user.dir"));
             File reports = new File(repo, "reports");
             File flat = new File(reports, name + ".png");
+            if (reports != null && !reports.isDirectory() && !reports.mkdirs()) {
+                LOG.warn("gui1211: could not create reports directory " + reports);
+            }
             net.minecraft.client.texture.NativeImage img =
                     net.minecraft.client.util.ScreenshotRecorder.takeScreenshot(mc.getFramebuffer());
             try {

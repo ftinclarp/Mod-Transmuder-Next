@@ -17,9 +17,13 @@ import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.screen.NamedScreenHandlerFactory;
+import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.ScreenHandlerType;
 import net.minecraft.screen.SimpleNamedScreenHandlerFactory;
 import net.minecraft.screen.ScreenHandlerFactory;
+import net.minecraft.registry.Registry;
+import net.minecraft.registry.Registries;
+import net.minecraft.util.Identifier;
 import net.minecraft.state.StateManager;
 import net.minecraft.state.property.DirectionProperty;
 import net.minecraft.text.Text;
@@ -33,6 +37,8 @@ import net.minecraft.world.World;import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * MTN-TE-BRIDGE-001: 1.21.1 proxy block for a bridged 1.7.10 block that had a tile entity.
@@ -43,6 +49,46 @@ import java.util.List;
  * container-open check).
  */
 public class MtnProxyBlock extends Block implements BlockEntityProvider {
+    // TURN-35: Registered extra screen-handler types for chest containers with more than the vanilla
+    // 6 rows (gold 81-slot = 9 rows). Vanilla caps at GENERIC_9X6; opening a 9-row handler with a
+    // 6-row type makes the client build a 6-row screen while the server has 117 slots -> slot-count
+    // mismatch -> "Index 90 out of bounds" disconnect. Each per-row type lets the client reconstruct
+    // the same slot grid (see MtnProxyScreenHandler/MtnProxyChestScreen). Lazy-registered at runtime
+    // (initScreenHandlerTypes) because registry access at static-init time is unsafe.
+    public static net.minecraft.screen.ScreenHandlerType<MtnProxyScreenHandler> GENERIC_9X7;
+    public static net.minecraft.screen.ScreenHandlerType<MtnProxyScreenHandler> GENERIC_9X8;
+    public static net.minecraft.screen.ScreenHandlerType<MtnProxyScreenHandler> GENERIC_9X9;
+    private static final java.util.Map<Integer, net.minecraft.screen.ScreenHandlerType<MtnProxyScreenHandler>> BY_ROWS = new java.util.HashMap<>();
+
+    public static void initScreenHandlerTypes() {
+        if (!BY_ROWS.isEmpty()) return;
+        GENERIC_9X7 = registerType("generic_9x7", 7);
+        GENERIC_9X8 = registerType("generic_9x8", 8);
+        GENERIC_9X9 = registerType("generic_9x9", 9);
+    }
+
+    private static net.minecraft.screen.ScreenHandlerType<MtnProxyScreenHandler> registerType(String id, int rows) {
+        net.minecraft.screen.ScreenHandlerType<MtnProxyScreenHandler> t =
+                net.minecraft.registry.Registry.register(net.minecraft.registry.Registries.SCREEN_HANDLER,
+                net.minecraft.util.Identifier.of("phantom", id),
+                new net.minecraft.screen.ScreenHandlerType<>((syncId, playerInventory) ->
+                        new MtnProxyScreenHandler(syncId, playerInventory, rows),
+                        net.minecraft.resource.featuretoggle.FeatureFlags.DEFAULT_ENABLED_FEATURES));
+        BY_ROWS.put(rows, t);
+        return t;
+    }
+
+    public static net.minecraft.screen.ScreenHandlerType<MtnProxyScreenHandler> typeForRows(int rows) {
+        initScreenHandlerTypes();
+        return BY_ROWS.get(rows);
+    }
+
+    /** Row count of an open proxy container handler (either the vanilla generic or the custom one). */
+    public static int containerRowsOf(net.minecraft.screen.ScreenHandler h) {
+        if (h instanceof MtnProxyScreenHandler mh) return mh.getRows();
+        if (h instanceof net.minecraft.screen.GenericContainerScreenHandler gh) return gh.getRows();
+        return -1;
+    }
     private static final Logger LOG = LoggerFactory.getLogger("phantom-te");
 
     /** MTN-RENDER-001: horizontal facing property, used by the BER and blockstate variants. */
@@ -251,19 +297,65 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
         return MtnVisual.humanize(teId);
     }
 
+    /** TURN-35: title reflecting the CURRENT synced tier (e.g. "Gold Chest"); teSource stays the static
+     *  1.7.10 TE class/type identity (it is NOT a tier, so it must not drive a tier-dependent title). */
+    public static String resolvedTitle(String teSource, String chestTier) {
+        if (chestTier != null && !chestTier.isEmpty()) {
+            String tier = MtnVisual.humanize(chestTier);
+            if (!tier.equals("Container")) return tier + " Chest";
+        }
+        return resolvedTitle(teSource);
+    }
+
     /** Server-side open: builds a vanilla generic container screen handler backed by the proxy BE. */
     public static boolean openContainer(PlayerEntity player, MtnProxyBlockEntity be) {
         if (player == null || be == null) return false;
         int size = be.size();
-        int rows = Math.max(1, Math.min(6, size / 9));
+        // TURN-35: rows must be derived from the ACTUAL synced inventory size/tier (iron 54 -> 6 rows,
+        // gold 81 -> 9 rows), NOT capped at 6 (the old stale default for the iron chest). Vanilla only
+        // registers GENERIC_9X1..9X6 types, so rows 7-9 open via the registered mtnexample generic_9x7/8/9
+        // handlers (MtnProxyScreenHandler + MtnProxyChestScreen); a 6-row type would make the client build
+        // a 6-row screen while the server had more slots -> "Index 90 out of bounds" disconnect.
+        // -Dphantom.breakContainerRows=true restores the old cap (RED proof).
+        int rows = size / 9;
+        if (Boolean.parseBoolean(System.getProperty("phantom.breakContainerRows", "false"))) {
+            rows = Math.max(1, Math.min(6, rows));
+        } else {
+            rows = Math.max(1, Math.min(9, rows));
+        }
+        // teSource = the 1.7.10 TE class/type identity captured at placement (NOT the current tier; it is
+        // intentionally static). Show the CURRENT tier in the title, e.g. "Gold Chest", so the UI matches
+        // the actual synced tier even mid-session.
+        String name = resolvedTitle(be.getTeSource(), be.getChestTier());
+        final int fRows = rows;
+        if (rows >= 7) {
+            net.minecraft.screen.ScreenHandlerType<MtnProxyScreenHandler> mtype = typeForRows(fRows);
+            if (mtype == null) {
+                LOG.error("phantom.te.open: no registered screen-handler type for rows=" + fRows);
+                return false;
+            }
+            try {
+                ScreenHandlerFactory factory = (syncId, inv, p) ->
+                        new MtnProxyScreenHandler(mtype, syncId, inv, (Inventory) be, fRows);
+                if (size < rows * 9) return false;
+                player.openHandledScreen(new SimpleNamedScreenHandlerFactory(factory, Text.literal(name)));
+                long lastClick = MtnLogicBridge.lastClickWallMs();
+                long latency = lastClick > 0 ? System.currentTimeMillis() - lastClick : -1L;
+                LOG.info("phantom.te.open: opened " + mtype + " rows=" + rows + " size=" + size
+                        + " tier=" + be.getChestTier() + " teSource=" + be.getTeSource()
+                        + " openLatency=" + latency + "ms at " + be.getPos());
+                return true;
+            } catch (Throwable t) {
+                LOG.error("phantom.te.open: openContainer (rows>=7) failed for " + be.getPos() + ": " + t, t);
+                return false;
+            }
+        }
         ScreenHandlerType<GenericContainerScreenHandler> type = rows == 1 ? ScreenHandlerType.GENERIC_9X1
                 : rows == 2 ? ScreenHandlerType.GENERIC_9X2
                 : rows == 3 ? ScreenHandlerType.GENERIC_9X3
                 : rows == 4 ? ScreenHandlerType.GENERIC_9X4
                 : rows == 5 ? ScreenHandlerType.GENERIC_9X5
                 : ScreenHandlerType.GENERIC_9X6;
-        String name = resolvedTitle(be.getTeSource());
-        final int fRows = rows;
         try {
             ScreenHandlerFactory factory = (syncId, inv, p) ->
                     new GenericContainerScreenHandler(type, syncId, inv, (Inventory) be, fRows);
@@ -273,8 +365,11 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
                 return false;
             }
             player.openHandledScreen(new SimpleNamedScreenHandlerFactory(factory, Text.literal(name)));
+            long lastClick = MtnLogicBridge.lastClickWallMs();
+            long latency = lastClick > 0 ? System.currentTimeMillis() - lastClick : -1L;
             LOG.info("phantom.te.open: opened " + type + " rows=" + rows + " size=" + size
-                    + " teSource=" + be.getTeSource() + " at " + be.getPos());
+                    + " tier=" + be.getChestTier() + " teSource=" + be.getTeSource()
+                    + " openLatency=" + latency + "ms at " + be.getPos());
             return true;
         } catch (Throwable t) {
             LOG.error("phantom.te.open: openContainer failed for " + be.getPos() + ": " + t, t);

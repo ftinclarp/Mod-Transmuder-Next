@@ -16,6 +16,10 @@ plugins {
     id 'fabric-loom' version '1.7-SNAPSHOT'
 }
 
+loom {
+    accessWidenerPath = file("src/main/resources/phantom.accesswidener")
+}
+
 repositories {
     mavenCentral()
     maven { name = 'Fabric'; url = 'https://maven.fabricmc.net/' }

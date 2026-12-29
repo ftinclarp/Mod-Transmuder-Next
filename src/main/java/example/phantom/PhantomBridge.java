@@ -1396,6 +1396,12 @@ public class PhantomBridge implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        // TURN-35: register the extra 9x7/9x8/9x9 screen-handler types BEFORE any chest container opens.
+        try {
+            MtnProxyBlock.initScreenHandlerTypes();
+        } catch (Throwable t) {
+            LOG.warn("phantom.screen: initScreenHandlerTypes failed: " + t.getMessage());
+        }
         // MTN-PAYLOAD-001: zero-flag runtime — resolve the 3 1.7.10 library jars as Fabric mod
         // origins, extract the 1.7.10 payload (libs/natives/jar17/mcp-conf) from inside the layer
         // jar into configDir/mtn/1.7.10, seed the -Dphantom.* defaults (overrides still win), and
@@ -1828,7 +1834,7 @@ public class PhantomBridge implements ModInitializer {
                 try { seed = Long.parseLong(worldSpec); }
                 catch (NumberFormatException e) { seed = worldSpec.hashCode() & 0x7FFFFFFFL; }
                 drivePhantomWorld(cl, seed,
-                        System.getProperty("phantom.worldType", "DEFAULT"),
+                        System.getProperty("phantom.worldType", "FLAT"),
                         System.getProperty("phantom.worldName", "Phantom Cover"));
             }
 

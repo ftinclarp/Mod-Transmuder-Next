@@ -1,0 +1,99 @@
+package example.phantom;
+
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.inventory.Inventory;
+import net.minecraft.inventory.SimpleInventory;
+import net.minecraft.item.ItemStack;
+import net.minecraft.screen.ScreenHandler;
+import net.minecraft.screen.ScreenHandlerType;
+import net.minecraft.screen.slot.Slot;
+
+/**
+ * TURN-35: 1.21.1 screen handler for the bridged chest containers that need MORE than the vanilla
+ * 6-row {@link net.minecraft.screen.GenericContainerScreenHandler} (gold 81-slot chest = 9 rows).
+ * Vanilla only registers GENERIC_9X1..9X6, so a 9-row open with a 6-row type made the client build a
+ * 6-row screen while the server handler had 117 slots -> slot-count mismatch -> "Index 90 out of
+ * bounds for length 90" disconnect. This handler replicates the vanilla generic 9-wide layout for any
+ * row count; the row count is baked into the registered per-row {@link ScreenHandlerType} so the
+ * client factory reconstructs the same slot grid (and the client screen reads {@link #getRows()}).
+ * <p>The server side is constructed via {@link MtnProxyBlock#typeForRows(int)}; the client side via
+ * the type's registered factory. Both produce rows*9 + 36 identical slots, so the initial
+ * {@code InventoryS2CPacket} maps 1:1.
+ */
+public class MtnProxyScreenHandler extends ScreenHandler {
+    public static final int NUM_COLUMNS = 9;
+
+    private final Inventory inventory;
+    private final int rows;
+
+    // ---- client-side factory (called by the registered ScreenHandlerType factory) ----------------
+    public MtnProxyScreenHandler(int syncId, PlayerInventory playerInventory, int rows) {
+        this(MtnProxyBlock.typeForRows(rows), syncId, playerInventory, new SimpleInventory(rows * 9), rows);
+    }
+
+    // ---- server-side (called with the real proxy BE inventory) ----------------------------------
+    public MtnProxyScreenHandler(ScreenHandlerType<MtnProxyScreenHandler> type, int syncId,
+                                 PlayerInventory playerInventory, Inventory inventory, int rows) {
+        super(type, syncId);
+        this.inventory = inventory;
+        this.rows = rows;
+        checkSize(inventory, rows * NUM_COLUMNS);
+        inventory.onOpen(playerInventory.player);
+
+        // chest grid: rows x 9, top-left at (8, 18) like the vanilla generic container
+        for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c < NUM_COLUMNS; ++c) {
+                this.addSlot(new Slot(inventory, c + r * NUM_COLUMNS, 8 + c * 18, 18 + r * 18));
+            }
+        }
+        int offsetY = (rows - 4) * 18;
+        // main player inventory: 3 x 9
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 9; ++c) {
+                this.addSlot(new Slot(playerInventory, c + (r + 1) * 9, 8 + c * 18, 103 + r * 18 + offsetY));
+            }
+        }
+        // hotbar: 1 x 9
+        for (int c = 0; c < 9; ++c) {
+            this.addSlot(new Slot(playerInventory, c, 8 + c * 18, 161 + offsetY));
+        }
+    }
+
+    public int getRows() { return rows; }
+    public Inventory getInventory() { return inventory; }
+
+    @Override
+    public boolean canUse(PlayerEntity player) {
+        return this.inventory.canPlayerUse(player);
+    }
+
+    @Override
+    public ItemStack quickMove(PlayerEntity player, int slot) {
+        // Standard moveStack: between chest grid (0..rows*9-1) and player/hotbar.
+        ItemStack itemStack = ItemStack.EMPTY;
+        Slot slot2 = this.slots.get(slot);
+        if (slot2 != null && slot2.hasStack()) {
+            ItemStack itemStack2 = slot2.getStack();
+            itemStack = itemStack2.copy();
+            int chestSlots = this.rows * NUM_COLUMNS;
+            if (slot < chestSlots) {
+                if (!this.insertItem(itemStack2, chestSlots, this.slots.size(), true)) {
+                    return ItemStack.EMPTY;
+                }
+            } else if (!this.insertItem(itemStack2, 0, chestSlots, false)) {
+                return ItemStack.EMPTY;
+            }
+            if (itemStack2.isEmpty()) {
+                slot2.setStack(ItemStack.EMPTY);
+            } else {
+                slot2.markDirty();
+            }
+            if (itemStack2.getCount() == itemStack.getCount()) {
+                return ItemStack.EMPTY;
+            }
+            slot2.onTakeItem(player, itemStack2);
+        }
+        return itemStack;
+    }
+}

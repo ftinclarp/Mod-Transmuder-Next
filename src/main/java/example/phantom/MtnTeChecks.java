@@ -1724,10 +1724,34 @@ public final class MtnTeChecks {
                                 }
                             }
                         }
+                        // TURN-35 same-session presentation (no relog): reopen the container with an
+                        // empty hand -> rows MUST come from the synced size (gold/81 -> 9), and the
+                        // explicit render refresh (updateListeners + client BE re-sync) MUST have been
+                        // recorded for the gold tier. RED: -Dphantom.breakContainerRows (forces rows<=6)
+                        // and -Dphantom.breakVisualRefresh (skips the refresh).
+                        sp.getInventory().selectedSlot = 0;
+                        sp.setStackInHand(Hand.MAIN_HAND, ItemStack.EMPTY.copy());
+                        sp.closeHandledScreen();   // ensure any stale handler is closed first
+                        try {
+                            sp.interactionManager.interactBlock(sp, world, ItemStack.EMPTY, Hand.MAIN_HAND,
+                                    new BlockHitResult(Vec3d.ofCenter(at).add(0.5, 0.5, 0.5), Direction.UP, at, false));
+                        } catch (Throwable t) {
+                            log("te.realclick: reopen (rows/refresh) interactBlock threw: " + t.getMessage());
+                        }
+                        net.minecraft.screen.ScreenHandler sh9 = sp.currentScreenHandler;
+                        boolean rows9 = sh9 instanceof MtnProxyScreenHandler mh
+                                ? mh.getRows() == 9 && mh.getInventory() == be
+                                : sh9 instanceof net.minecraft.screen.GenericContainerScreenHandler gh
+                                        && gh.getInventory() == be && gh.getRows() == 9;
+                        boolean refreshOk = "gold".equalsIgnoreCase(MtnProxyBlockEntity.lastRenderRefreshTier())
+                                && !MtnProxyBlockEntity.lastRenderRefreshBlocked()
+                                && MtnProxyBlockEntity.lastRenderRefreshInvSize() == 81;
+                        sp.closeHandledScreen();
                         log("te.realclick: upgrade consumed=" + consumed + " itemPathHandled=" + itemPath
                                 + " tier" + mb.getChestTier() + "/" + mb.getInvSize()
-                                + " meta=1?" + metaOk + " containerNotOpened=" + containerNotOpened + " onDisk(gold,81)=" + diskOk);
-                        return consumed && itemPath && tierOk && metaOk && containerNotOpened && diskOk;
+                                + " meta=1?" + metaOk + " containerNotOpened=" + containerNotOpened + " onDisk(gold,81)=" + diskOk
+                                + " rows9=" + rows9 + " refreshGold=" + refreshOk);
+                        return consumed && itemPath && tierOk && metaOk && containerNotOpened && diskOk && rows9 && refreshOk;
                     } catch (Throwable t) {
                         log("te.realclick: upgrade check threw: " + t.getMessage());
                         return false;
@@ -1811,11 +1835,30 @@ public final class MtnTeChecks {
                         boolean itemPath = MtnLogicBridge.lastItemOnUseFirstHandled();
                         boolean tierOk = "gold".equalsIgnoreCase(mb.getChestTier()) && mb.getInvSize() == 81 && mb.size() == 81;
                         boolean containerNotOpened = !(sp.currentScreenHandler instanceof net.minecraft.screen.GenericContainerScreenHandler);
+                        // TURN-35: same-session presentation at NEGATIVE Y too — reopen with empty hand
+                        // and assert rows==9 (size-derived) + the explicit render refresh was recorded.
+                        sp.closeHandledScreen();
+                        try {
+                            sp.interactionManager.interactBlock(sp, world, ItemStack.EMPTY, Hand.MAIN_HAND,
+                                    new BlockHitResult(Vec3d.ofCenter(at).add(0.5, 0.5, 0.5), Direction.UP, at, false));
+                        } catch (Throwable t) {
+                            log("te.realclick.negY: reopen interactBlock threw: " + t.getMessage());
+                        }
+                        net.minecraft.screen.ScreenHandler sh9 = sp.currentScreenHandler;
+                        boolean rows9 = sh9 instanceof MtnProxyScreenHandler mh
+                                ? mh.getRows() == 9 && mh.getInventory() == be
+                                : sh9 instanceof net.minecraft.screen.GenericContainerScreenHandler gh
+                                        && gh.getInventory() == be && gh.getRows() == 9;
+                        boolean refreshOk = "gold".equalsIgnoreCase(MtnProxyBlockEntity.lastRenderRefreshTier())
+                                && !MtnProxyBlockEntity.lastRenderRefreshBlocked()
+                                && MtnProxyBlockEntity.lastRenderRefreshInvSize() == 81;
+                        sp.closeHandledScreen();
                         log("te.realclick.negY: at=" + at + " consumed=" + consumed + " itemPathHandled=" + itemPath
                                 + " tier=" + mb.getChestTier() + "/" + mb.getInvSize()
                                 + " containerNotOpened=" + containerNotOpened
-                                + " mappedY=" + MtnLogicBridge.mapY1710(at.getY()));
-                        return consumed && itemPath && tierOk && containerNotOpened;
+                                + " mappedY=" + MtnLogicBridge.mapY1710(at.getY())
+                                + " rows9=" + rows9 + " refreshGold=" + refreshOk);
+                        return consumed && itemPath && tierOk && containerNotOpened && rows9 && refreshOk;
                     } catch (Throwable t) {
                         log("te.realclick.negY: check threw: " + t.getMessage());
                         return false;

@@ -45,6 +45,18 @@ public class PhantomBridgeClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        // TURN-35: 9-row chest screens for the >6-row proxy containers (gold 81). The 9x7/9x8/9x9
+        // screen-handler types are registered on the common initializer; here they get a real screen so
+        // the client renders the full 9-row grid instead of crashing on the vanilla 6-row type.
+        try {
+            MtnProxyBlock.initScreenHandlerTypes();
+            net.minecraft.client.gui.screen.ingame.HandledScreens.register(MtnProxyBlock.GENERIC_9X7, MtnProxyChestScreen::new);
+            net.minecraft.client.gui.screen.ingame.HandledScreens.register(MtnProxyBlock.GENERIC_9X8, MtnProxyChestScreen::new);
+            net.minecraft.client.gui.screen.ingame.HandledScreens.register(MtnProxyBlock.GENERIC_9X9, MtnProxyChestScreen::new);
+            LOG.info("phantom.visual: registered MtnProxyChestScreen for generic_9x7/8/9");
+        } catch (Throwable t) {
+            LOG.warn("phantom.visual: MtnProxyChestScreen registration failed: " + t.getMessage());
+        }
         // MTN-LOGIC-006 warm-up: create the 1.7.10 shadow world / stub as soon as the client joins a
         // world, so a naturally-placed chest's placement hook does not stall on lazy shadow bootstrap.
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {

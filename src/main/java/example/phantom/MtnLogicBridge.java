@@ -93,6 +93,9 @@ public final class MtnLogicBridge {
      *  server re-entry) — logged, not chased (no duplicate is currently evidenced). */
     private static volatile int clickDispatchCount = 0;
     public static int clickDispatchCount() { return clickDispatchCount; }
+    /** Wall-clock of the last dispatchOnUse ENTRY, for the open-latency log (ms since the click). */
+    private static volatile long lastClickWallMs = -1L;
+    public static long lastClickWallMs() { return lastClickWallMs; }
     /** At most ONE Unsafe-stub IntegratedServer may exist per JVM (shared MinecraftServer/FML statics);
      *  a pending one blocks re-entry so te.open/onUse cannot pile up parallel "ShadowWorld" servers. */
     private static volatile boolean shadowStubInFlight = false;
@@ -308,7 +311,11 @@ public final class MtnLogicBridge {
             Class<?> wtCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.WorldType");
             java.lang.reflect.Constructor<?> wsCtor = wsCl.getConstructor(long.class, gtCl, boolean.class, boolean.class, wtCl);
             Object gameType = Enum.valueOf((Class) gtCl, "SURVIVAL");
-            Object worldType = wtCl.getField("DEFAULT").get(null);
+            // TURN-35 latency: a DEFAULT (overworld-noise) shadow world takes ~15s to finish its
+            // spawn-area prep in the background, so the first block/TE touch of a not-yet-generated
+            // shadow chunk stalls the 1.21.1 server thread ("Can't keep up ... 15s behind"). A FLAT
+            // shadow world generates near-instantly and still hosts bridged TEs/setBlock identically.
+            Object worldType = wtCl.getField("FLAT").get(null);
             Object ws = wsCtor.newInstance(12345L, gameType, false, false, worldType);
 
             java.io.File mcDataDir = (java.io.File) mcCl.getField("mcDataDir").get(mc);
@@ -342,7 +349,25 @@ public final class MtnLogicBridge {
                     }
                     if (ws0 != null) {
                         phantomWorldServer = ws0;
-                        LOG.info("phantom.logic: shadow world obtained after startServerThread: " + ws0.getClass().getSimpleName());
+                        // TURN-35 latency: the 1.7.10 IntegratedServer's spawn-area preparation continues
+                        // in the background AFTER worldServers[0] appears. If a block/TE access hits a
+                        // not-yet-generated shadow chunk mid-game, the 1.21.1 server thread blocks until
+                        // the prep catches up (a one-off "Can't keep up ... 15s behind"). Wait here (at
+                        // world-join warm-up, on the join path) until the shadow world has actually started
+                        // ticking (totalWorldTime > 0 -> initializeServer incl. spawn prep finished), so
+                        // ALL later shadow access finds generated chunks and never stalls gameplay.
+                        long t0 = System.currentTimeMillis();
+                        long wt = -1;
+                        while (System.currentTimeMillis() < t0 + 60000L) {
+                            try {
+                                wt = ((Number) ws0.getClass().getMethod("getTotalWorldTime").invoke(ws0)).longValue();
+                                if (wt >= 10) break;
+                            } catch (Throwable ignore) { }
+                            Thread.sleep(250L);
+                        }
+                        LOG.info("phantom.logic: shadow world obtained after startServerThread: "
+                                + ws0.getClass().getSimpleName() + " (spawn ready, totalWorldTime="
+                                + wt + " after " + (System.currentTimeMillis() - t0) + "ms)");
                         return true;
                     }
                 } catch (Exception ignore) { }
@@ -376,7 +401,23 @@ public final class MtnLogicBridge {
         if (cl == null) return;
         ensureShadowWorld(cl);
         if (phantomWorldServer != null) {
-            LOG.info("phantom.logic: shadow world warmed up at world join (" + phantomWorldServer.getClass().getSimpleName() + ")");
+            // TURN-35 latency: wait for the shadow world to actually start ticking (spawn-area prep
+            // finished) so the FIRST block/TE access never blocks the 1.21.1 server thread on a
+            // not-yet-generated chunk (that lazy prep was the "container open delayed ~14s" stall).
+            // With a FLAT shadow world (PhantomBridge default) this is sub-second.
+            long t0 = System.currentTimeMillis();
+            long wt = -1;
+            try {
+                while (System.currentTimeMillis() < t0 + 30000L) {
+                    wt = ((Number) phantomWorldServer.getClass().getMethod("getTotalWorldTime")
+                            .invoke(phantomWorldServer)).longValue();
+                    if (wt >= 10) break;
+                    Thread.sleep(250L);
+                }
+            } catch (Throwable ignore) { }
+            LOG.info("phantom.logic: shadow world warmed up at world join ("
+                    + phantomWorldServer.getClass().getSimpleName() + ", totalWorldTime=" + wt
+                    + " after " + (System.currentTimeMillis() - t0) + "ms)");
         }
     }
 
@@ -660,6 +701,7 @@ public final class MtnLogicBridge {
         dispatchAttempted++;
         lastItemOnUseFirstHandled = false;
         clickDispatchCount++;
+        lastClickWallMs = System.currentTimeMillis();
         LOG.info("phantom.logic: dispatchOnUse ENTRY #" + clickDispatchCount
                 + " src=" + (mainHandItem1211 != null ? "item-use" : "block-use")
                 + " worldTime=" + (player1211 instanceof net.minecraft.entity.player.PlayerEntity

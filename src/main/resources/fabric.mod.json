@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "name": "Phantom Fabric",
   "environment": "*",
+  "accessWidener": "phantom.accesswidener",
   "entrypoints": {
     "main": ["example.phantom.PhantomBridge"],
     "client": ["example.phantom.PhantomBridgeClient", "example.phantom.PhantomSelftest", "example.phantom.PhantomSmoke"]

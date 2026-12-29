@@ -1,0 +1,5 @@
+accessWidener v2 named
+# TURN-35: private ScreenHandlerType ctor — mods cannot register a custom screen-handler type
+# otherwise (the vanilla ScreenHandlerType.register helpers are private too). Needed for the extra
+# 9x7/9x8/9x9 chest-container types (gold 81-slot = 9 rows, beyond vanilla GENERIC_9X6).
+transitive-accessible method net/minecraft/screen/ScreenHandlerType <init> (Lnet/minecraft/screen/ScreenHandlerType$Factory;Lnet/minecraft/resource/featuretoggle/FeatureSet;)V

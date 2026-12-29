@@ -11,6 +11,8 @@ import net.minecraft.inventory.Inventories;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NbtCompound;
+import net.minecraft.network.packet.Packet;
+import net.minecraft.network.packet.s2c.play.BlockEntityUpdateS2CPacket;
 import net.minecraft.registry.RegistryWrapper;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.collection.DefaultedList;
@@ -51,6 +53,23 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
     /** MTN-RENDER-001: vanilla chest lid open/close animator (stepped in {@link #tick}). */
     private final ChestLidAnimator lidAnimator = new ChestLidAnimator();
     private boolean lastViewerOpen = false;
+    /** Throttle for the per-tick shadow dispatch/sync (heavy reflection): run every N ticks. */
+    private int dispatchCounter = 0;
+
+    // MTN-LOGIC-007/TURN-35: server-visible record of the last explicit block render refresh so the
+    // selftest can assert (without a relog) that the tier change ALSO refreshed the 1.21.1 render
+    // path (updateListeners + client BE re-sync), not just the TE/NBT fields. Set on tier/size change.
+    private static volatile String lastRenderRefreshTier = null;
+    private static volatile int lastRenderRefreshInvSize = -1;
+    private static volatile net.minecraft.util.math.BlockPos.Mutable lastRenderRefreshPos = null;
+    private static volatile boolean lastRenderRefreshBlocked = false;   // breakVisualRefresh hook
+
+    public static String lastRenderRefreshTier() { return lastRenderRefreshTier; }
+    public static int lastRenderRefreshInvSize() { return lastRenderRefreshInvSize; }
+    public static String lastRenderRefreshPosString() {
+        return lastRenderRefreshPos == null ? "none" : lastRenderRefreshPos.toImmutable().toString();
+    }
+    public static boolean lastRenderRefreshBlocked() { return lastRenderRefreshBlocked; }
 
     public MtnProxyBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
         this(type, pos, state, 0, "");
@@ -102,13 +121,55 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
             this.items = DefaultedList.ofSize(this.invSize, ItemStack.EMPTY);
             changed = true;
         }
+        String effectiveTier = this.chestTier;
         if (tier != null && !tier.isEmpty() && !tier.equals(this.chestTier)) {
             this.chestTier = tier;
+            effectiveTier = tier;
             changed = true;
         }
         if (changed) markDirty();
+        // MTN-LOGIC-007/TURN-35: tiers can also change with NO size change (and vice versa); the
+        // client's chest texture + container rows follow BOTH. Do an explicit block render refresh so
+        // the 1.21.1 presentation updates in the CURRENT session (no relog): updateListeners forces a
+        // client re-render and the BE update packet re-syncs chestTier/invSize to the client BE.
+        if (changed) {
+            boolean breakVisual = Boolean.parseBoolean(System.getProperty("phantom.breakVisualRefresh", "false"));
+            lastRenderRefreshBlocked = breakVisual;
+            lastRenderRefreshTier = effectiveTier;
+            lastRenderRefreshInvSize = this.invSize;
+            lastRenderRefreshPos = this.pos.mutableCopy();
+            if (!breakVisual && this.world != null) {
+                BlockState st = getCachedState();
+                this.world.updateListeners(this.pos, st, st, 3);   // 1 | 2 = block update + client rerender
+                LOG.info("phantom.visual: proxy block render refresh (tier=" + effectiveTier
+                        + ", invSize=" + this.invSize + ") at " + this.pos);
+            } else if (breakVisual) {
+                LOG.warn("phantom.visual: proxy block render refresh SKIPPED (-Dphantom.breakVisualRefresh=true) at " + this.pos);
+            }
+        }
         LOG.info("phantom.te: applyShadowState -> invSize=" + invSize + " tier=" + tier + " changed=" + changed);
         return changed;
+    }
+
+    /** Send the full BE state (incl. chestTier/invSize) to the client on markDirty — the reason a
+     *  tier change can render gold in the CURRENT session without a relog. */
+    @Override
+    public Packet<net.minecraft.network.listener.ClientPlayPacketListener> toUpdatePacket() {
+        return BlockEntityUpdateS2CPacket.create(this);
+    }
+
+    @Override
+    public NbtCompound toInitialChunkDataNbt(RegistryWrapper.WrapperLookup registries) {
+        // TURN-35: ONLY the render-relevant fields, NOT the 81-slot item inventory. Sending the full
+        // inventory NBT with every BE update (markDirty from each tick/screen change) serialized
+        // ~81 ItemStacks on the server main thread repeatedly -> multi-second "Can't keep up". The
+        // items reach the client container via the screen-handler sync; the BE only needs the tier/
+        // size for the BER texture + row count (and readNbt tolerates the missing Items list).
+        NbtCompound nbt = new NbtCompound();
+        nbt.putInt(NBT_INV_SIZE, invSize);
+        nbt.putString(NBT_TE_SOURCE, teSource == null ? "" : teSource);
+        nbt.putString(NBT_CHEST_TIER, chestTier == null ? "" : chestTier);
+        return nbt;
     }
 
     public String getTeSource() {
@@ -162,20 +223,24 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
             be.lastViewerOpen = open;
             world.addSyncedBlockEvent(pos, state.getBlock(), 1, open ? 1 : 0);
         }
-        // MTN-LOGIC-001: dispatch 1.7.10 TE updateEntity() during tick
-        try {
-            MtnLogicBridge.dispatchTickUpdate(state.getBlock(), pos.getX(), pos.getY(), pos.getZ());
-        } catch (Throwable t) {
-            // Non-fatal; shadow world may not be available yet
-        }
-        
-        // MTN-LOGIC-002: periodically sync shadow TE state to proxy BE
-        try {
-            if (be.checkAndSyncShadowState()) {
-                world.addSyncedBlockEvent(pos, state.getBlock(), 2, be.invSize);
+        // MTN-LOGIC-001/002 + TURN-35 latency: dispatch the 1.7.10 TE updateEntity() and re-sync the
+        // shadow TE state to the proxy BE at most once per second per BE (every 20 ticks), not every
+        // tick. The old per-tick reflection (getTileEntity + updateEntity + getBlockMetadata + tier
+        // resolve) on every proxy BE was ~20+/sec each and contributed to server lag / the delayed
+        // container open ("Can't keep up ... ticks behind") + the log spam.
+        if ((be.dispatchCounter++ % 20) == 1) {
+            try {
+                MtnLogicBridge.dispatchTickUpdate(state.getBlock(), pos.getX(), pos.getY(), pos.getZ());
+            } catch (Throwable t) {
+                // Non-fatal; shadow world may not be available yet
             }
-        } catch (Throwable t) {
-            // Non-fatal; shadow world may not be available yet
+            try {
+                if (be.checkAndSyncShadowState()) {
+                    world.addSyncedBlockEvent(pos, state.getBlock(), 2, be.invSize);
+                }
+            } catch (Throwable t) {
+                // Non-fatal; shadow world may not be available yet
+            }
         }
     }
 
@@ -375,19 +440,19 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
 
             boolean changed = false;
             if (newInvSize > 0 && newInvSize != invSize) {
-                invSize = newInvSize;
-                items = DefaultedList.ofSize(invSize, ItemStack.EMPTY);
                 changed = true;
             }
             if (newTier != null && !newTier.isEmpty() && !newTier.equals(chestTier)) {
-                chestTier = newTier;
                 changed = true;
             }
             if (changed) {
-                markDirty();
-                LOG.info("phantom.te: checkAndSyncShadowState changed: invSize=" + invSize + " tier=" + chestTier);
+                // TURN-35: mutate through applyShadowState so the tier/size change ALSO triggers the
+                // explicit render refresh + client BE re-sync (gold renders in-session, no relog).
+                applyShadowState(newTier, newInvSize);
+                LOG.info("phantom.te: checkAndSyncShadowState changed via applyShadowState: invSize=" + invSize + " tier=" + chestTier);
+                return true;
             }
-            return changed;
+            return false;
         } catch (Throwable t) {
             LOG.warn("phantom.te: checkAndSyncShadowState failed: " + t.getMessage());
             return false;
