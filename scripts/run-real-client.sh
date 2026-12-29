@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# MTN-LOGIC-002-FIX2 verification — launch the REAL client (production/intermediary FIX2 jar)
-# against the REAL user instance gameDir (/home/ft/minecraft/instances/MTN-next/minecraft), with
-# a NON-driven selftest that places ironchest:blockironchest, gives ironchest:irongoldupgrade and
-# right-clicks it (dev.shadow_unsafe_stub). All interactions happen in the real client (KnotClient,
-# no Loom dev hooks, no dev mappings) so logs/latest.log of the instance contains the real log.
+# MTN-TURN-37: launch the REAL client (production/intermediary jar) against the REAL user instance
+# gameDir (/home/ft/minecraft/instances/MTN-next/minecraft). NO harness automation by default: the
+# in-game selftest/world-driver ONLY arms when -Dphantom.selftest=true is passed explicitly (a fresh
+# world, join, place ironchest:blockironchest, give ironchest:irongoldupgrade, right-click =
+# dev.shadow_unsafe_stub / any world-driven run). A plain launch (no flags) boots the bridge + the
+# 1.7.10 phantom client and idles with ZERO /give /setBlock /onUse automation.
 #
-#   scripts/run-real-client.sh [-Dphantom.breakLogicDispatch=true | -Dphantom.breakLogicSync=true]
+#   scripts/run-real-client.sh                     # production behavior: no automation
+#   scripts/run-real-client.sh -Dphantom.selftest=true [-Dphantom.world=12345 -Dphantom.worldDriven=true]
+#   scripts/run-real-client.sh -Dphantom.breakLogicDispatch=true
 #
 # Reads the READ-ONLY FreesmLauncher stand for the classpath/libraries; flattens fabric-api's nested
 # modules into a staging mods/ (the launcher stages them the same way); gameDir/logs/saves stay the
@@ -144,7 +147,6 @@ export DISPLAY="$DISP" WAYLAND_DISPLAY= XDG_SESSION_TYPE=x11 ALSOFT_DRIVERS=null
 JAVA="${JAVA:-/usr/lib/jvm/java-21-openjdk/bin/java}"
 PH_FLAGS=()
 for a in "${MYARGS[@]}"; do PH_FLAGS+=("$a"); done
-PH_FLAGS+=("-Dphantom.selftest=true")
 PH_FLAGSTR="${PH_FLAGS[*]}"
 export JAVA CLASSPATH GAME DISP ASSET_ROOT STAGE AI MTN_CLIENT_XMX PH_FLAGSTR
 

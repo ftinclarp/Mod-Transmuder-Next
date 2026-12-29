@@ -7,7 +7,7 @@
   "accessWidener": "phantom.accesswidener",
   "entrypoints": {
     "main": ["example.phantom.PhantomBridge"],
-    "client": ["example.phantom.PhantomBridgeClient", "example.phantom.PhantomSelftest", "example.phantom.PhantomSmoke"]
+    "client": ["example.phantom.PhantomBridgeClient"]
   },
   "depends": {
     "fabricloader": ">=0.16.9",

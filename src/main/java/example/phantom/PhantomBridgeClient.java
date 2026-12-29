@@ -45,6 +45,29 @@ public class PhantomBridgeClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        // TURN-37 (safety): the in-game automation harness (selftest, world-driver, gui1211 windowed
+        // checks, synthetic stubs, world-join warm-up, /give / setBlock / onUse automation) must NEVER
+        // auto-run in a normal player session. The selftest/smoke are no longer Fabric entrypoints
+        // (see fabric.mod.json) and are manually armed HERE only when their explicit dev flags are set;
+        // everything else in this initializer is bridge/proxy logic (screens + BER) or lightweight logs.
+        boolean selftest = "true".equalsIgnoreCase(System.getProperty("phantom.selftest", "false"));
+        if (selftest) {
+            try {
+                new PhantomSelftest().onInitializeClient();
+                LOG.info("phantom.bridge: selftest armed (-Dphantom.selftest=true)");
+            } catch (Throwable t) {
+                LOG.error("phantom.bridge: selftest arm failed: " + t, t);
+            }
+        }
+        // smoke is its own opt-in harness (-Dphantom.smoke=true), independent of selftest (matrix use).
+        if ("true".equalsIgnoreCase(System.getProperty("phantom.smoke", "false"))) {
+            try {
+                new PhantomSmoke().onInitializeClient();
+                LOG.info("phantom.bridge: smoke armed (-Dphantom.smoke=true)");
+            } catch (Throwable t) {
+                LOG.error("phantom.bridge: smoke arm failed: " + t, t);
+            }
+        }
         // TURN-35: 9-row chest screens for the >6-row proxy containers (gold 81). The 9x7/9x8/9x9
         // screen-handler types are registered on the common initializer; here they get a real screen so
         // the client renders the full 9-row grid instead of crashing on the vanilla 6-row type.
@@ -57,15 +80,19 @@ public class PhantomBridgeClient implements ClientModInitializer {
         } catch (Throwable t) {
             LOG.warn("phantom.visual: MtnProxyChestScreen registration failed: " + t.getMessage());
         }
-        // MTN-LOGIC-006 warm-up: create the 1.7.10 shadow world / stub as soon as the client joins a
-        // world, so a naturally-placed chest's placement hook does not stall on lazy shadow bootstrap.
-        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
-            try {
-                MtnLogicBridge.warmUpShadowWorld();
-            } catch (Throwable t) {
-                LOG.warn("phantom.logic: world-join shadow warm-up failed (swallowed): " + t.getMessage());
-            }
-        });
+        // MTN-LOGIC-006 warm-up: DEV-ONLY (selftest flag). Pre-creates the 1.7.10 shadow world / stub at
+        // world join so the first naturally-placed chest does not stall on lazy shadow bootstrap. Gated
+        // behind -Dphantom.selftest=true by TURN-37: in a NORMAL player session (no dev flags) this does
+        // not run — no shadow bootstrap, no synthetic stub, no automatic work on world join.
+        if (selftest) {
+            ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+                try {
+                    MtnLogicBridge.warmUpShadowWorld();
+                } catch (Throwable t) {
+                    LOG.warn("phantom.logic: world-join shadow warm-up failed (swallowed): " + t.getMessage());
+                }
+            });
+        }
         // MTN-VISUAL-002: register the generated pack as an ALWAYS_ENABLED builtin pack at client
         // init, i.e. BEFORE the first resource reload/bake (not from CLIENT_STARTED).
         MtnVisual.installPack();

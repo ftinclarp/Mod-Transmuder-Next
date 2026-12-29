@@ -352,3 +352,29 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
   ...FMLCommonHandler.handleServerStopped -> FMLClientHandler.serverStopped -> getServer, "this.client is
   null" NPE). Fires only while the process is already shutting down; worlds are saved before stop; the
   selftest exits via its own System.exit after this, so it never wedges the pipeline or loses data.
+
+## MTN-TURN-37 (safety: NO in-game automation by default) — 2026-12-30
+- BUG: scripts/run-real-client.sh FORCED -Dphantom.selftest=true on every real-client launch, so a
+  HUMAN manual session (which used the documented launcher) auto-ran the PhantomSelftest + world
+  driver: /give Iron Chest + upgrade, placed/clicked/broke blocks, stalled the server, spammed the
+  player with items and corrupted the session.
+- FIX (3 layers):
+  1. LAUNCHER: removed the forced `PH_FLAGS+=("-Dphantom.selftest=true")` — a plain
+     `scripts/run-real-client.sh` (no flags) now boots the bridge + 1.7.10 phantom client and idles
+     with ZERO automation. The selftest/world-driven only arm when `-Dphantom.selftest=true` (and
+     `-Dphantom.world=... -Dphantom.worldDriven=true`) are passed explicitly.
+  2. ENTRYPOINTS: fabric.mod.json client entrypoints = ["example.phantom.PhantomBridgeClient"] ONLY.
+     PhantomSelftest/PhantomSmoke are no longer Fabric entrypoints (not class-loaded/started on boot);
+     PhantomBridgeClient.onInitializeClient manually arms PhantomSelftest only behind
+     -Dphantom.selftest=true and PhantomSmoke only behind -Dphantom.smoke=true.
+  3. WORLD-JOIN WARM-UP gated: the turn-35 ClientPlayConnectionEvents.JOIN -> warmUpShadowWorld()
+     handler now registers ONLY when -Dphantom.selftest=true (no automatic work / no synthetic stub
+     bootstrap on world join in production).
+- KEPT (bridge/proxy, ungated): shadow bootstrap on PLAYER-initiated place/use, Y mapping,
+  9-row screen-handler types + MtnProxyChestScreen, BER, container open, drops, lightweight logs.
+- VERIFIED production (no flags, fresh world, real client): selftest logs=0, /give=0, dispatch
+  ENTRY=0, PLACEMENT-HOOK=0, materialize=0, Can't-keep-up=0 — bridge booted (MtnChestRenderer
+  registered) and the client idles at the title with no automation. Opt-in dev still green:
+  -Dphantom.selftest=true -Dphantom.world=12345 -Dphantom.worldDriven=true -> RESULT 102 checks,
+  upgrade+negY rows9=true refreshGold=true (only the pre-existing intermittent gui1211 reopen_screen
+  render flake remains).
