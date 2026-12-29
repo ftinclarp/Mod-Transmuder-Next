@@ -57,6 +57,17 @@ public final class MtnLogicBridge {
     private static volatile AtomicBoolean breakShadowWorld = new AtomicBoolean(
             "true".equalsIgnoreCase(System.getProperty("phantom.breakShadowWorld", "false")));
     public static boolean isShadowWorldBroken() { return breakShadowWorld.get(); }
+    /** Redisable via {@code -Dphantom.breakPlacementHook=true} (RED proof for the natural-placement
+     *  hook: materializing the 1.7.10 shadow block/TE when a proxy block is placed). Disabling it also
+     *  disables the item-dispatch guard, so the natural-placement selftest FAILS (non-tautological). */
+    private static volatile AtomicBoolean placementHookEnabled = new AtomicBoolean(
+            !"true".equalsIgnoreCase(System.getProperty("phantom.breakPlacementHook", "false")));
+    public static boolean isPlacementHookEnabled() { return placementHookEnabled.get(); }
+    /** True when the LAST dispatchOnUse's ITEM path (1.7.10 onItemUseFirst) actually returned true —
+     *  distinguishes "the item consumed/handled the click" from "the Block.onBlockActivated fallback
+     *  handled/carried it". Set false on every dispatch start, true only on the item-success branch. */
+    private static volatile boolean lastItemOnUseFirstHandled = false;
+    public static boolean lastItemOnUseFirstHandled() { return lastItemOnUseFirstHandled; }
     /** At most ONE Unsafe-stub IntegratedServer may exist per JVM (shared MinecraftServer/FML statics);
      *  a pending one blocks re-entry so te.open/onUse cannot pile up parallel "ShadowWorld" servers. */
     private static volatile boolean shadowStubInFlight = false;
@@ -465,7 +476,108 @@ public final class MtnLogicBridge {
     }
 
 
-    // ================================================================== Block Dispatch
+    // ================================================================== Shadow materialization + Block Dispatch
+
+    /** Read the 1.7.10 shadow tile entity at {@code (x,y,z)} (null if none / no shadow world). */
+    private static Object shadowTileEntityAt(int x, int y, int z, ClassLoader cl) {
+        if (phantomWorldServer == null || cl == null) return null;
+        try {
+            Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+            return worldCl.getMethod("getTileEntity", int.class, int.class, int.class)
+                    .invoke(phantomWorldServer, x, y, z);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Materialize the 1.7.10 shadow block (+ TileEntity where the bridged 1.7.10 block has one) at the
+     * proxy's raw coords, then sync the 1.21.1 proxy BE (tier/invSize) from it. Idempotent: when the
+     * shadow already carries a block at that pos it is NOT re-set (the existing TE/contents are kept),
+     * only the proxy BE is synced. Generic — the 1.7.10 counterpart is resolved from the 1.21.1 registry
+     * id, no hardcoded names. RED: -Dphantom.breakPlacementHook=true.
+     *
+     * @return the 1.7.10 shadow TE at the pos after the call, or null.
+     */
+    public static Object materializeShadowAt(int x, int y, int z, Object proxyBlock1211, net.minecraft.world.World world1211) {
+        if (!placementHookEnabled.get()) {
+            LOG.info("phantom.logic: materializeShadow SKIPPED (-Dphantom.breakPlacementHook=true) at ("
+                    + x + "," + y + "," + z + ")");
+            return null;
+        }
+        ClassLoader cl = phantomCL;
+        if (cl == null) { LOG.info("phantom.logic: materializeShadow no phantomCL at (" + x + "," + y + "," + z + ")"); return null; }
+        ensureShadowWorld(cl);
+        if (phantomWorldServer == null) { LOG.info("phantom.logic: materializeShadow no shadow world at (" + x + "," + y + "," + z + ")"); return null; }
+        if (proxyBlock1211 == null) return null;
+        try {
+            String blockFullName = resolve1710BlockFullName(proxyBlock1211);
+            if (blockFullName == null || blockFullName.isEmpty()) {
+                LOG.info("phantom.logic: materializeShadow no block full name for " + proxyBlock1211 + " at (" + x + "," + y + "," + z + ")");
+                return null;
+            }
+            String[] split = blockFullName.split(":", 2);
+            Object block = findBlockCaseInsensitive(cl, split[0], split.length > 1 ? split[1] : blockFullName);
+            if (block == null) {
+                LOG.info("phantom.logic: materializeShadow 1.7.10 block not found for " + blockFullName + " at (" + x + "," + y + "," + z + ")");
+                return null;
+            }
+            if (phantomWorldServer == null) return null;
+
+            Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+            Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
+            Object curBlock = worldCl.getMethod("getBlock", int.class, int.class, int.class)
+                    .invoke(phantomWorldServer, x, y, z);
+            boolean already = false;
+            if (curBlock != null) {
+                try {
+                    Object reg = blockCl.getField("blockRegistry").get(null);
+                    String curName = String.valueOf(reg.getClass().getMethod("getNameForObject", Object.class).invoke(reg, curBlock));
+                    already = blockFullName.equalsIgnoreCase(curName);
+                } catch (Throwable ignore) { }
+            }
+            // Idempotent: only setBlock when the shadow does not already carry this block (keeps an
+            // existing TE/contents intact across re-placements and chunk loads).
+            if (!already) {
+                worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
+                        .invoke(phantomWorldServer, x, y, z, block, 0, 3);
+                LOG.info("phantom.logic: materializeShadow setBlock " + blockFullName + " at (" + x + "," + y + "," + z + ")");
+            }
+
+            Object te = shadowTileEntityAt(x, y, z, cl);
+            LOG.info("phantom.logic: placement shadow TE at (" + x + "," + y + "," + z + "): found="
+                    + (te == null ? "null" : te.getClass().getSimpleName()));
+
+            // Sync the 1.21.1 proxy BE (tier/invSize) from the shadow TE so a naturally-placed proxy
+            // chest is immediately correct (no lazy creation at activation time).
+            if (world1211 != null && te != null) {
+                net.minecraft.block.entity.BlockEntity be1211 =
+                        world1211.getBlockEntity(new net.minecraft.util.math.BlockPos(x, y, z));
+                if (be1211 instanceof MtnProxyBlockEntity mb) {
+                    int size = -1;
+                    try {
+                        Class<?> invCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.IInventory");
+                        if (invCl.isAssignableFrom(te.getClass())) {
+                            size = ((Number) invCl.getMethod("getSizeInventory").invoke(te)).intValue();
+                        }
+                    } catch (Throwable ignore) { }
+                    int meta = 0;
+                    try {
+                        meta = ((Number) worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class)
+                                .invoke(phantomWorldServer, x, y, z)).intValue();
+                    } catch (Throwable ignore) { }
+                    String tier = resolveShadowTier(te, meta, cl);
+                    if (size > 0 && tier != null) {
+                        mb.applyShadowState(tier, size);
+                    }
+                }
+            }
+            return te;
+        } catch (Throwable t) {
+            LOG.warn("phantom.logic: materializeShadowAt failed for " + proxyBlock1211 + ": " + t.getMessage());
+            return null;
+        }
+    }
 
     /**
      * Dispatch 1.21.1 block use to 1.7.10 logic.
@@ -498,6 +610,7 @@ public final class MtnLogicBridge {
     public static boolean dispatchOnUse(Object proxyBlock, Object player1211, int x, int y, int z, int side, float hitX, float hitY, float hitZ, Object mainHandItem1211) {
         // Always increment attempt counter
         dispatchAttempted++;
+        lastItemOnUseFirstHandled = false;
         if (!dispatchEnabled.get()) {
             LOG.info("phantom.logic: dispatchOnUse SKIPPED (-Dphantom.breakLogicDispatch=true)");
             return false;
@@ -531,6 +644,9 @@ public final class MtnLogicBridge {
             Object shadowWorld = phantomWorldServer;
 
             // --- MTN-LOGIC-002: Snapshot shadow TE state BEFORE dispatch ---
+            // (The 1.7.10 shadow block/TE must ALREADY exist for a NATURALLY-placed proxy chest — the
+            // placement hook materializes it at placement time, so teBefore is the true pre-click state.
+            // The item-dispatch guard below covers the rare case the hook could not run yet.)
             ShadowTEState teBefore = snapshotShadowTEState(shadowWorld, shadowX, shadowY, shadowZ, cl);
 
             // --- MTN-LOGIC-002: Snapshot 1.7.10 player stub inventory BEFORE dispatch ---
@@ -549,6 +665,21 @@ public final class MtnLogicBridge {
                 // Get main hand stack BEFORE dispatch
                 mainHandBefore = getMainHandStack(playerStub, cl);
                 LOG.info("phantom.logic: player main hand BEFORE: " + describeStack(mainHandBefore, cl));
+
+                // --- ITEM DISPATCH GUARD: a 1.7.10 onItemUseFirst (e.g. chest upgrade) requires the
+                // shadow TileEntity at the pos. If the placement hook has not materialized it (shadow not
+                // ready at placement, or the proxy predates this build), materialize now + sync the proxy
+                // BE first. The TE lookup result is logged so the next run shows exactly what was found.
+                Object guardTe = shadowTileEntityAt(x, y, z, cl);
+                LOG.info("phantom.logic: dispatch shadow TE at (" + x + "," + y + "," + z + "): found="
+                        + (guardTe == null ? "null" : guardTe.getClass().getSimpleName()));
+                if (guardTe == null && player1211 instanceof net.minecraft.entity.player.PlayerEntity) {
+                    Object mat = materializeShadowAt(x, y, z, proxyBlock, ((net.minecraft.entity.player.PlayerEntity) player1211).getWorld());
+                    Object guardTe2 = shadowTileEntityAt(x, y, z, cl);
+                    LOG.info("phantom.logic: dispatch shadow TE after materialize at (" + x + "," + y + "," + z + "): found="
+                            + (guardTe2 == null ? "null" : guardTe2.getClass().getSimpleName())
+                            + " (materialize returned " + (mat == null ? "null" : mat.getClass().getSimpleName()) + ")");
+                }
 
                 // Resolve 1.7.10 item from 1.21.1 main hand item's registry ID (generic, no hardcoded names)
                 Object item1710 = resolveItemFrom1211(mainHandItem1211, cl);
@@ -569,6 +700,7 @@ public final class MtnLogicBridge {
                             + " (consumed " + consumedDelta + ")");
 
                     if (Boolean.TRUE.equals(result)) {
+                        lastItemOnUseFirstHandled = true;
                         // MTN-LOGIC-002: Apply player inventory diff to 1.21.1 player
                         if (consumedDelta > 0) {
                             try {

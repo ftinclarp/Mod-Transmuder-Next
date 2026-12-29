@@ -168,6 +168,25 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
         super.onStateReplaced(state, world, pos, newState, moved);
     }
 
+    /** MTN-LOGIC-006 (natural placement): when a bridged TE proxy block is placed, immediately
+     *  materialize the corresponding 1.7.10 shadow block + TileEntity at the same raw coords and sync
+     *  the proxy BE (tier/invSize) from it — NO lazy creation at activation time. Idempotent; generic
+     *  (1.7.10 counterpart resolved from the 1.21.1 registry id); RED: -Dphantom.breakPlacementHook.
+     *  Server-only; non-TE bridged blocks (hasInventory=false) have no shadow TE to materialize. */
+    @Override
+    protected void onBlockAdded(BlockState state, World world, BlockPos pos, BlockState oldState, boolean notify) {
+        LOG.info("phantom.logic: PLACEMENT-HOOK blockAdded " + pos + " client=" + world.isClient()
+                + " hasInv=" + hasInventory);
+        if (!world.isClient() && hasInventory) {
+            try {
+                MtnLogicBridge.materializeShadowAt(pos.getX(), pos.getY(), pos.getZ(), this, world);
+            } catch (Throwable t) {
+                LOG.warn("phantom.logic: placement hook failed (swallowed): " + t.getMessage());
+            }
+        }
+        super.onBlockAdded(state, world, pos, oldState, notify);
+    }
+
     /** No vanilla default block drop: the bridged drops are spawned by {@link MtnLogicBridge#handleProxyBreak}
      *  (avoids duplicates between the 1.7.10 list and 1.21.1 self-drop). */
     @Override
@@ -192,7 +211,7 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
         }
         // 1.7.10 semantics: the held item's onItemUseFirst runs BEFORE the block's onBlockActivated;
         // if the item handled the interaction (e.g. a chest upgrade), the container must NOT open.
-        boolean itemHandled = false;
+        boolean dispatchRes = false;
         try {
             if (MtnLogicBridge.isRealClickEnabled()) {
                 MtnLogicBridge.ensureShadowWorld(example.phantom.PhantomBridge.phantomCL);
@@ -202,12 +221,16 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
                 int side = hit.getSide().ordinal();
                 // Main hand item drives the dispatch (upgrade items like irongoldupgrade); empty hand -> block activation only.
                 ItemStack mainHand = ((PlayerEntity) player).getMainHandStack();
-                itemHandled = MtnLogicBridge.dispatchRealClick(this, player, pos.getX(), pos.getY(), pos.getZ(),
+                dispatchRes = MtnLogicBridge.dispatchRealClick(this, player, pos.getX(), pos.getY(), pos.getZ(),
                         side, hitX, hitY, hitZ, mainHand.isEmpty() ? null : mainHand);
             }
         } catch (Throwable t) {
             LOG.warn("phantom.te.open: logic bridge dispatch failed (non-fatal): " + t.getMessage());
         }
+        // "item handled" ONLY when the 1.7.10 onItemUseFirst path itself returned true; the
+        // Block.onBlockActivated fallback carrying the click is NOT item-handled (the container must
+        // then open). -Dphantom.breakPlacementHook therefore also fails the natural-upgrade path.
+        boolean itemHandled = dispatchRes && MtnLogicBridge.lastItemOnUseFirstHandled();
         if (itemHandled) {
             LOG.info("phantom.te.open: item handled the activation (1.7.10 onItemUseFirst) — container NOT opened at " + pos);
             return ActionResult.SUCCESS;

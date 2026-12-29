@@ -1592,24 +1592,11 @@ public final class MtnTeChecks {
                                 log("dev.shadow: proxy BE missing at " + at);
                                 return false;
                             }
+                            // NO manual shadow pre-stage: placing the proxy via world.setBlockState fires
+                            // MtnProxyBlock.onBlockAdded -> the placement hook materializes the 1.7.10
+                            // shadow block + TileEntity and syncs the proxy BE. Natural-placement proof:
+                            // -Dphantom.breakPlacementHook makes this FAIL (item path finds no shadow TE).
                             Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
-                            Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
-                            Object blockReg = blockCl.getField("blockRegistry").get(null);
-                            java.lang.reflect.Method getKeys = blockReg.getClass().getMethod("getKeys");
-                            java.lang.reflect.Method getObject = blockReg.getClass().getMethod("getObject", Object.class);
-                            Object icBlock1710 = null;
-                            for (Object k : (Set<?>) getKeys.invoke(blockReg)) {
-                                if (k != null && "ironchest:blockironchest".equalsIgnoreCase(String.valueOf(k))) {
-                                    icBlock1710 = getObject.invoke(blockReg, k);
-                                    break;
-                                }
-                            }
-                            if (icBlock1710 == null) {
-                                log("dev.shadow: ironchest:blockironchest not found in stub registry");
-                                return false;
-                            }
-                            worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
-                                    .invoke(shadowWorld, at.getX(), at.getY(), at.getZ(), icBlock1710, 0, 3);
 
                             net.minecraft.item.Item upgrade = Registries.ITEM.get(Identifier.of("ironchest", "irongoldupgrade"));
                             if (upgrade == null) return false;
@@ -1627,6 +1614,10 @@ public final class MtnTeChecks {
                                 log("dev.shadow: interactBlock threw: " + t2.getMessage());
                             }
                             boolean consumed = !beforeEmpty && sp.getMainHandStack().isEmpty();
+                            // The upgrade must be handled by the 1.7.10 ITEM path (onItemUseFirst found the
+                            // shadow TE and consumed the upgrade) — NOT by the Block.onBlockActivated
+                            // fallback. Non-tautological: no placement hook -> this reads false.
+                            boolean itemPath = MtnLogicBridge.lastItemOnUseFirstHandled();
                             boolean tierOk = "gold".equalsIgnoreCase(mb.getChestTier())
                                     && mb.getInvSize() == 81 && mb.size() == 81;
                             boolean metaOk = false;
@@ -1635,8 +1626,8 @@ public final class MtnTeChecks {
                                         .invoke(shadowWorld, at.getX(), at.getY(), at.getZ())).intValue();
                                 metaOk = meta == 1;
                             } catch (Throwable t) { }
-                            log("dev.shadow: stub consumed=" + consumed + " tier" + mb.getChestTier() + "/" + mb.getInvSize()
-                                    + " meta=1?" + metaOk);
+                            log("dev.shadow: stub consumed=" + consumed + " itemPathHandled=" + itemPath
+                                    + " tier" + mb.getChestTier() + "/" + mb.getInvSize() + " meta=1?" + metaOk);
                             // Real flush save + read back the on-disk proxy BE (persist proof in the
                             // real client run — same dispatch path as the driven e2e).
                             boolean diskOk = false;
@@ -1659,7 +1650,7 @@ public final class MtnTeChecks {
                                 log("dev.shadow: persist check threw: " + tt.getMessage());
                             }
                             log("dev.shadow: onDisk(gold,81)=" + diskOk);
-                            return consumed && tierOk && metaOk && diskOk;
+                            return consumed && itemPath && tierOk && metaOk && diskOk;
                         } catch (Throwable t) {
                             log("dev.shadow: stub check threw: " + t.getMessage());
                             return false;
@@ -1687,29 +1678,12 @@ public final class MtnTeChecks {
                             log("te.realclick: proxy BE missing at " + at);
                             return false;
                         }
-                        // Real 1.7.10 chest at the SAME raw coords so the real click has a TE to upgrade.
-                        MtnLogicBridge.ensureShadowWorld(example.phantom.PhantomBridge.phantomCL);
-                        if (MtnLogicBridge.getPhantomWorldServer() == null || MtnLogicBridge.getPhantomCL() == null) {
-                            log("te.realclick: no 1.7.10 shadow world");
-                            return false;
-                        }
+                        // NO manual shadow pre-stage: placing the proxy (world.setBlockState above) fires
+                        // MtnProxyBlock.onBlockAdded -> the placement hook materializes the 1.7.10 shadow
+                        // block + TileEntity and syncs the proxy BE. Natural-placement proof:
+                        // -Dphantom.breakPlacementHook makes this FAIL (item path finds no shadow TE).
                         ClassLoader cl = MtnLogicBridge.getPhantomCL();
-                        Object shadowWorld = MtnLogicBridge.getPhantomWorldServer();
                         Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
-                        Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
-                        Object icBlock1710 = null;
-                        Object blockReg = blockCl.getField("blockRegistry").get(null);
-                        java.lang.reflect.Method getKeys = blockReg.getClass().getMethod("getKeys");
-                        java.lang.reflect.Method getObject = blockReg.getClass().getMethod("getObject", Object.class);
-                        for (Object k : (Set<?>) getKeys.invoke(blockReg)) {
-                            if (k != null && "ironchest:blockironchest".equalsIgnoreCase(String.valueOf(k))) {
-                                icBlock1710 = getObject.invoke(blockReg, k);
-                                break;
-                            }
-                        }
-                        if (icBlock1710 == null) return false;
-                        worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
-                                .invoke(shadowWorld, at.getX(), at.getY(), at.getZ(), icBlock1710, 0, 3);
 
                         net.minecraft.item.Item upgrade = Registries.ITEM.get(Identifier.of("ironchest", "irongoldupgrade"));
                         if (upgrade == null) return false;
@@ -1725,11 +1699,12 @@ public final class MtnTeChecks {
                         }
 
                         boolean consumed = !beforeEmpty && sp.getMainHandStack().isEmpty();
+                        boolean itemPath = MtnLogicBridge.lastItemOnUseFirstHandled();
                         boolean tierOk = "gold".equalsIgnoreCase(mb.getChestTier()) && mb.getInvSize() == 81 && mb.size() == 81;
                         boolean metaOk = false;
                         try {
                             int meta = ((Number) worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class)
-                                    .invoke(shadowWorld, at.getX(), at.getY(), at.getZ())).intValue();
+                                    .invoke(MtnLogicBridge.getPhantomWorldServer(), at.getX(), at.getY(), at.getZ())).intValue();
                             metaOk = meta == 1;
                         } catch (Throwable t) { }
                         boolean containerNotOpened = !(sp.currentScreenHandler instanceof net.minecraft.screen.GenericContainerScreenHandler);
@@ -1749,9 +1724,10 @@ public final class MtnTeChecks {
                                 }
                             }
                         }
-                        log("te.realclick: upgrade consumed=" + consumed + " tier" + mb.getChestTier() + "/" + mb.getInvSize()
+                        log("te.realclick: upgrade consumed=" + consumed + " itemPathHandled=" + itemPath
+                                + " tier" + mb.getChestTier() + "/" + mb.getInvSize()
                                 + " meta=1?" + metaOk + " containerNotOpened=" + containerNotOpened + " onDisk(gold,81)=" + diskOk);
-                        return consumed && tierOk && metaOk && containerNotOpened && diskOk;
+                        return consumed && itemPath && tierOk && metaOk && containerNotOpened && diskOk;
                     } catch (Throwable t) {
                         log("te.realclick: upgrade check threw: " + t.getMessage());
                         return false;

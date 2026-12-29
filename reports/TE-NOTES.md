@@ -303,3 +303,24 @@ See source headers of MtnNbtBridge, MtnProxyBlockEntity, MtnProxyBlock.
   polluted. Fix: snapshot the box iron BEFORE the break (same Box/1.5-blk filter) and assert the DELTA this
   break contributes. -Dphantom.breakDrops RED still trips (delta==0). Real world-driven now: 101 checks,
   1 FAILURE (gui1211 client-render flake) 0 SKIPPED.
+
+## MTN-LOGIC-006 (natural placement) — 2026-12-29
+- Real client found the manual upgrade was TAUTOLOGICAL: dev.shadow + e2e2.real_click.upgrade both
+  MANUALLY setBlock'd the 1.7.10 shadow chest at the click pos before dispatching, so onItemUseFirst
+  always found its TE. A NATURALLY-placed proxy (no pre-stage) had NO shadow TE -> onItemUseFirst
+  returned false -> Block.onBlockActivated fallback carried the click (before(0,null)->after(54,iron)),
+  no "applied consumed delta".
+- FIX: (1) MtnProxyBlock.onBlockAdded (server, hasInventory) -> MtnLogicBridge.materializeShadowAt:
+  generic resolve via 1.21.1 registry id -> 1.7.10 block, idempotent setBlock (skip if registry name
+  already present), log "placement shadow TE at (x,y,z): found=<class|null>", sync proxy BE
+  (tier/invSize) from the shadow TE. (2) item-dispatch guard before onItemUseFirst: log
+  "dispatch shadow TE at ...: found=" + materialize if missing. (3) "container NOT opened" only when
+  lastItemOnUseFirstHandled() (the 1.7.10 ITEM path returned true); the block fallback is not
+  item-handled. (4) dev.shadow + e2e2 no longer pre-stage; both assert itemPathHandled.
+- Real-client proof (intermediary, natural placement, no pre-stage):
+  applyTEStateToProxy before(invSize=54,tier=iron) -> after(81,gold); "applied consumed delta 1:
+  1.21.1 main hand EMPTY"; "onItemUseFirst SUCCESS ... result=true"; NO "falling back to
+  Block.onBlockActivated"; dev.shadow itemPathHandled=true; e2e2.real_click.upgrade itemPathHandled=true
+  containerNotOpened=true onDisk(gold,81)=true. World-driven: RESULT 101 checks 0 FAILURES 0 SKIPPED.
+- RED: -Dphantom.breakPlacementHook=true -> dev.shadow FAIL (consumed=false itemPathHandled=false
+  tieriron/54, "falling back") + e2e2.real_click.upgrade FAIL (itemPathHandled=false) — non-tautological.
