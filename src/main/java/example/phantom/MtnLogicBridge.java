@@ -100,6 +100,17 @@ public final class MtnLogicBridge {
      *  a pending one blocks re-entry so te.open/onUse cannot pile up parallel "ShadowWorld" servers. */
     private static volatile boolean shadowStubInFlight = false;
     public static boolean isShadowStubInFlight() { return shadowStubInFlight; }
+    /** Turn-38: whole-build in-flight guard (stub allocation -> server created -> overworld loaded). The
+     *  world-join warm-up thread owns the slot; placement/click lose the CAS and return immediately —
+     *  never block the 1.21.1 server thread on shadow bootstrap. */
+    private static final AtomicBoolean shadowStartInFlight = new AtomicBoolean(false);
+    public static boolean isShadowStartInFlight() { return shadowStartInFlight.get(); }
+    /** Turn-38: at most ONE world-join warm-up (the honoured bootstrap => a SINGLE living shadow server
+     *  across all interactions; a relog's JOIN is a no-op). */
+    private static final AtomicBoolean shadowWarmupStarted = new AtomicBoolean(false);
+    /** Wall-clock of the last warm-up (ms) — bootstrap-cost visibility for the duration log. */
+    private static volatile long lastShadowWarmupMs = -1L;
+    public static long lastShadowWarmupMs() { return lastShadowWarmupMs; }
 
     /** MTN-LOGIC-001 audit counters: how many dispatch/sync operations have been attempted. */
     private static volatile int dispatchAttempted = 0;
@@ -125,36 +136,50 @@ public final class MtnLogicBridge {
             }
         }
     }
-    /**
-     * Create a shadow 1.7.10 world for runtimeOnly headless mode.
-     * In windowed/world-driven mode, the Minecraft instance already exists.
-     * In runtimeOnly mode, we must construct a minimal Minecraft stub via Unsafe
-     * because the 1.7.10 client was never created (headless boot runs without Minecraft).
-     */
-    public static synchronized void ensureShadowWorld(ClassLoader cl) {
+    /** Turn-38 (#2): create/refresh the shadow world WITHOUT blocking placement/click and WITHOUT
+     *  rebuilding per interaction. Fast path first: a LIVE server is simply reused (never rebuilt).
+     *  Otherwise claim the single build slot (CAS); if another thread (the world-join warm-up) is
+     *  already building, return immediately. Only the slot owner actually builds/waits. */
+    public static void ensureShadowWorld(ClassLoader cl) {
         if (cl == null) return;
         if (breakShadowWorld.get()) {
             LOG.warn("phantom.logic: BREAK-PROOF (-Dphantom.breakShadowWorld=true) — shadow world "
                     + "creation disabled");
             return;
         }
-        if (phantomWorldServer != null) {
-            // The shadow IntegratedServer may have died (headless FMLClientHandler.serverStopped NPE
-            // after a stop); self-heal on demand so the shadow stays usable across interactions.
-            if (!shadowAlive(cl)) {
-                LOG.warn("phantom.logic: shadow server reported dead (worldServers[0] null) — "
-                        + "resetting + rebuilding on demand");
-                phantomWorldServer = null;
-                phantomServer = null;
-                shadowStubInFlight = false;
-            } else {
-                return;
-            }
-        }
-        if (shadowStubInFlight) {
-            LOG.info("phantom.logic: a shadow-stub build is already in flight — skipping re-entry");
+        // Fast path: the single living shadow server — reuse it, never startServerThread again.
+        if (phantomWorldServer != null && phantomServer != null && shadowAlive(cl)) {
             return;
         }
+        if (shadowStartInFlight.getAndSet(true)) {
+            // A build is running (world-join warm-up). Return immediately — the caller (placement or
+            // click) uses the current state; dispatch waits bounded via waitForShadowReady instead of
+            // blocking on bootstrap.
+            LOG.info("phantom.logic: shadow build already in flight — returning immediately (no rebuild per click)");
+            return;
+        }
+        try {
+            synchronized (MtnLogicBridge.class) {
+                if (phantomWorldServer != null || phantomServer != null) {
+                    LOG.warn("phantom.logic: shadow server not alive (worldServers[0] null) — REBUILDING "
+                            + "on demand; reason: previous shadow server stopped/crashed");
+                    phantomWorldServer = null;
+                    phantomServer = null;
+                    shadowStubInFlight = false;
+                } else {
+                    LOG.info("phantom.logic: creating shadow world (lazy bootstrap; warm-up usually did this)");
+                }
+                doEnsureShadowWorld(cl);
+            }
+        } finally {
+            shadowStartInFlight.set(false);
+        }
+    }
+
+    /** The actual (re)build body — only reached when no live shadow world exists and THIS thread owns
+     *  the build slot. Reuses an already-running 1.7.10 server (windowed/world-driven) when present,
+     *  otherwise builds the runtimeOnly Unsafe-stub IntegratedServer. */
+    private static void doEnsureShadowWorld(ClassLoader cl) {
         try {
             Class<?> msCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.server.MinecraftServer");
             Object server = msCl.getMethod("getServer").invoke(null);
@@ -289,6 +314,29 @@ public final class MtnLogicBridge {
             demoField.setAccessible(true);
             demoField.setBoolean(mcStub, false);
 
+            // Turn-38 (#2): the stub must look like the REAL 1.7.10 Minecraft singleton, or
+            // IntegratedServer.tick() / Minecraft.stopIntegratedServer() / FMLClientHandler.getServer()
+            // NPE ("this.client is null") and the shadow server dies on its FIRST tick (totalWorldTime
+            // stayed 0 => the Overworld is never loaded into DimensionManager => "Cannot Hotload Dim" on
+            // the next dispatch). Mirror what Minecraft.<init> (theMinecraft) and
+            // FMLClientHandler.beginMinecraftLoading (client) normally do.
+            try {
+                Field th = mcCl.getDeclaredField("theMinecraft");
+                th.setAccessible(true);
+                th.set(null, mcStub);
+            } catch (Throwable thT) {
+                LOG.warn("phantom.logic: Minecraft.theMinecraft singleton inject skipped: " + thT.getMessage());
+            }
+            try {
+                Class<?> fchCl = cl.loadClass("mtn.forge_layer.cpw.mods.fml.client.FMLClientHandler");
+                Object fch = fchCl.getMethod("instance").invoke(null);
+                Field cf = fchCl.getDeclaredField("client");
+                cf.setAccessible(true);
+                cf.set(fch, mcStub);
+            } catch (Throwable cfT) {
+                LOG.warn("phantom.logic: FMLClientHandler.client inject skipped: " + cfT.getMessage());
+            }
+
             LOG.info("phantom.logic: Minecraft stub created (proxy=" + java.net.Proxy.NO_PROXY + ")");
             return mcStub;
         } catch (Throwable t) {
@@ -323,6 +371,17 @@ public final class MtnLogicBridge {
             Object server2 = isCl.getConstructor(mcCl, String.class, String.class, wsCl)
                     .newInstance(mc, mcDataDir.getAbsolutePath(), "ShadowWorld", ws);
             phantomServer = server2;
+            // Turn-38 (#2): expose server2 as Minecraft.theIntegratedServer so IntegratedServer.tick(),
+            // Minecraft.stopIntegratedServer() and the FMLClientHandler.getServer()/serverStopped() path
+            // find it WITHOUT NPE-ing on a null client/field (the "this.client is null" NPE was killing
+            // the shadow server on its first start/stop, so the world never ticked).
+            try {
+                Field isF = mcCl.getDeclaredField("theIntegratedServer");
+                isF.setAccessible(true);
+                isF.set(mc, server2);
+            } catch (Throwable isT) {
+                LOG.warn("phantom.logic: Minecraft.theIntegratedServer inject skipped: " + isT.getMessage());
+            }
 
             // loadAllWorlds is PROTECTED on IntegratedServer -> getDeclaredMethod + setAccessible.
             java.lang.reflect.Method load = isCl.getDeclaredMethod("loadAllWorlds",
@@ -349,13 +408,14 @@ public final class MtnLogicBridge {
                     }
                     if (ws0 != null) {
                         phantomWorldServer = ws0;
-                        // TURN-35 latency: the 1.7.10 IntegratedServer's spawn-area preparation continues
-                        // in the background AFTER worldServers[0] appears. If a block/TE access hits a
-                        // not-yet-generated shadow chunk mid-game, the 1.21.1 server thread blocks until
-                        // the prep catches up (a one-off "Can't keep up ... 15s behind"). Wait here (at
-                        // world-join warm-up, on the join path) until the shadow world has actually started
-                        // ticking (totalWorldTime > 0 -> initializeServer incl. spawn prep finished), so
-                        // ALL later shadow access finds generated chunks and never stalls gameplay.
+                        // TURN-35/TURN-38 latency: the 1.7.10 IntegratedServer's spawn-area preparation
+                        // continues in the background AFTER worldServers[0] appears. If a block/TE access
+                        // hits a not-yet-generated shadow chunk mid-game, the 1.21.1 server thread blocks
+                        // until the prep catches up (a one-off "Can't keep up ... behind"). Wait until the
+                        // shadow world has actually started ticking (totalWorldTime > 0 -> initializeServer
+                        // incl. spawn prep finished) so ALL later shadow access finds generated chunks and
+                        // never stalls gameplay. This runs on the background warm-up thread (async), so the
+                        // join/placement/click paths are never blocked by it.
                         long t0 = System.currentTimeMillis();
                         long wt = -1;
                         while (System.currentTimeMillis() < t0 + 60000L) {
@@ -368,6 +428,7 @@ public final class MtnLogicBridge {
                         LOG.info("phantom.logic: shadow world obtained after startServerThread: "
                                 + ws0.getClass().getSimpleName() + " (spawn ready, totalWorldTime="
                                 + wt + " after " + (System.currentTimeMillis() - t0) + "ms)");
+                        shadowStubInFlight = false;   // the stub allocation window is over (single build)
                         return true;
                     }
                 } catch (Exception ignore) { }
@@ -393,32 +454,102 @@ public final class MtnLogicBridge {
         return createShadowServer(cl, mc);
     }
 
-    /** World-join warm-up: create the 1.7.10 shadow world / stub at world join instead of at the first
-     *  block placement or click, so the first natural interaction is not stalled by shadow bootstrap
-     *  ("Can't keep up! ... ticks behind"). No-op when the runtime is not active yet. Idempotent. */
+    /** Turn-38 (#1/#4): world-join SHADOW WARM-UP — BOOTSTRAP (enabled by default, no -D flags). Creates
+     *  the ONE 1.7.10 shadow world / stub in the BACKGROUND (async) at join so the first natural
+     *  interaction is never stalled by shadow bootstrap ("Can't keep up! ... ticks behind") and the single
+     *  living server survives across interactions. Bootstrap ONLY: no /give, no setBlock, no onUse/click,
+     *  no synthetic player, no world/inventory mutation. Idempotent — a relog's JOIN is a no-op (the
+     *  warm-up already ran; {@link #ensureShadowWorld} reuses the living server). Logs start + duration. */
     public static void warmUpShadowWorld() {
         ClassLoader cl = phantomCL;
         if (cl == null) return;
-        ensureShadowWorld(cl);
-        if (phantomWorldServer != null) {
-            // TURN-35 latency: wait for the shadow world to actually start ticking (spawn-area prep
-            // finished) so the FIRST block/TE access never blocks the 1.21.1 server thread on a
-            // not-yet-generated chunk (that lazy prep was the "container open delayed ~14s" stall).
-            // With a FLAT shadow world (PhantomBridge default) this is sub-second.
-            long t0 = System.currentTimeMillis();
-            long wt = -1;
-            try {
-                while (System.currentTimeMillis() < t0 + 30000L) {
-                    wt = ((Number) phantomWorldServer.getClass().getMethod("getTotalWorldTime")
-                            .invoke(phantomWorldServer)).longValue();
-                    if (wt >= 10) break;
-                    Thread.sleep(250L);
-                }
-            } catch (Throwable ignore) { }
-            LOG.info("phantom.logic: shadow world warmed up at world join ("
-                    + phantomWorldServer.getClass().getSimpleName() + ", totalWorldTime=" + wt
-                    + " after " + (System.currentTimeMillis() - t0) + "ms)");
+        if (!shadowWarmupStarted.compareAndSet(false, true)) {
+            LOG.info("phantom.logic: shadow warm-up already started — single living server; not re-building");
+            return;
         }
+        LOG.info("phantom.logic: shadow warm-up START (background; bootstrap only — no world/inventory mutation)");
+        Thread t = new Thread(() -> {
+            long t0 = System.currentTimeMillis();
+            try {
+                ensureShadowWorld(cl);
+                waitForShadowReady(cl, 90000L, "world-join warm-up");
+                lastShadowWarmupMs = System.currentTimeMillis() - t0;
+                LOG.info("phantom.logic: shadow warm-up DONE after " + lastShadowWarmupMs + "ms"
+                        + " (overworldLoaded=" + shadowOverworldLoaded(cl)
+                        + ", totalWorldTime=" + Math.max(0L, shadowTotalWorldTime(cl)) + ")");
+            } catch (Throwable e) {
+                LOG.warn("phantom.logic: shadow warm-up failed (swallowed): " + e.getMessage());
+            }
+        }, "phantom-shadow-warmup");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Turn-38 (#3): is the 1.7.10 shadow Overworld actually loaded ({@code DimensionManager.getWorld(0)}
+     *  != null)? The "Cannot Hotload Dim: Overworld is not Loaded!" RuntimeException comes from
+     *  {@code DimensionManager.initDimension} when a dispatch touches the shadow server/player before
+     *  dimension 0 was registered. */
+    private static boolean shadowOverworldLoaded(ClassLoader cl) {
+        if (cl == null || phantomWorldServer == null || phantomServer == null) return false;
+        try {
+            Class<?> dmCl = cl.loadClass("mtn.forge_layer.net.minecraftforge.common.DimensionManager");
+            Object w0 = dmCl.getMethod("getWorld", int.class).invoke(null, 0);
+            return w0 != null;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Total-world-time of the shadow overworld (-1 when not available). >= 1 means the shadow server's
+     *  run loop is actually ticking (spawn prep done -> generated chunks -> no 1.21.1-side stall). */
+    private static long shadowTotalWorldTime(ClassLoader cl) {
+        if (cl == null || phantomWorldServer == null) return -1L;
+        try {
+            return ((Number) phantomWorldServer.getClass().getMethod("getTotalWorldTime")
+                    .invoke(phantomWorldServer)).longValue();
+        } catch (Throwable t) {
+            return -1L;
+        }
+    }
+
+    /** Turn-38 (#3): wait (bounded, non-blocking when already ready) until the shadow server's Overworld
+     *  is loaded AND ticking. Used by the background warm-up (long bound) and by {@code dispatchOnUse}
+     *  (short dispatch gate, so a click after join never sees "Overworld is not Loaded!" and never
+     *  silently falls back to a block/iron54 open). Does NOT start a build itself — the warm-up thread
+     *  owns the single build slot. Logs the wait + readiness explicitly. */
+    public static boolean waitForShadowReady(ClassLoader cl, long timeoutMs, String label) {
+        if (cl == null) return false;
+        long t0 = System.currentTimeMillis();
+        int poll = 0;
+        while (System.currentTimeMillis() - t0 < timeoutMs) {
+            if (phantomWorldServer != null && phantomServer != null
+                    && shadowAlive(cl) && shadowOverworldLoaded(cl) && shadowTotalWorldTime(cl) >= 1L) {
+                LOG.info("phantom.logic: shadow ready (" + label + ") after "
+                        + (System.currentTimeMillis() - t0) + "ms — overworldLoaded=true totalWorldTime="
+                        + shadowTotalWorldTime(cl));
+                return true;
+            }
+            if (poll % 5 == 0) {
+                LOG.info("phantom.logic: waiting for shadow (" + label + ") … t="
+                        + (System.currentTimeMillis() - t0) + "ms alive="
+                        + (phantomWorldServer != null && phantomServer != null && shadowAlive(cl))
+                        + " overworldLoaded=" + shadowOverworldLoaded(cl)
+                        + " totalWorldTime=" + shadowTotalWorldTime(cl));
+            }
+            poll++;
+            try {
+                Thread.sleep(200L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        LOG.warn("phantom.logic: shadow NOT ready within " + timeoutMs + "ms (" + label + ") — alive="
+                + (phantomWorldServer != null && phantomServer != null && shadowAlive(cl))
+                + " overworldLoaded=" + shadowOverworldLoaded(cl)
+                + " totalWorldTime=" + shadowTotalWorldTime(cl)
+                + " (no silent fallback; the caller must handle the interaction explicitly)");
+        return false;
     }
 
     /** Restore the shadow refs a test temporarily replaced (driven world vs forced stub). */
@@ -710,13 +841,28 @@ public final class MtnLogicBridge {
             LOG.info("phantom.logic: dispatchOnUse SKIPPED (-Dphantom.breakLogicDispatch=true)");
             return false;
         }
+        ClassLoader cl = phantomCL;
+        if (cl == null) return false;
+        // Turn-38 (#3): OVERWORLD-READY GATE — dispatch must NOT touch the 1.7.10 shadow server / player
+        // / TE until the shadow Overworld (DimensionManager.getWorld(0)) is actually loaded AND ticking.
+        // Otherwise buildPlayerStubWithItem trips "Cannot Hotload Dim: Overworld is not Loaded!" and the
+        // click silently falls back to a block/iron54 open. The world-join warm-up builds the server in
+        // the background, so this gate is ~0ms in a normal click; it waits boundedly (only while a build
+        // is genuinely in flight), logs the wait, and NEVER silently falls back when still not ready.
         if (phantomWorldServer == null) {
-            LOG.info("phantom.logic: dispatchOnUse SKIPPED (no shadow world)");
+            LOG.info("phantom.logic: dispatchOnUse shadow server not present yet — waiting for the "
+                    + "background warm-up (in-flight=" + isShadowStartInFlight() + ")");
+            ensureShadowWorld(cl);   // fast path: an in-flight build returns immediately
+        }
+        long gateT0 = System.currentTimeMillis();
+        boolean shadowReady = waitForShadowReady(cl, 5000L, "dispatch gate");
+        LOG.info("phantom.logic: dispatchOnUse shadow gate ready=" + shadowReady
+                + " waited=" + (System.currentTimeMillis() - gateT0) + "ms"
+                + (shadowReady ? "" : " — shadow Overworld NOT loaded; refusing silent block fallback"));
+        if (!shadowReady) {
             return false;
         }
         try {
-            ClassLoader cl = phantomCL;
-            if (cl == null) return false;
 
             // Get the 1.7.10 block/item by registry name
             String blockFullName = resolve1710BlockFullName(proxyBlock);

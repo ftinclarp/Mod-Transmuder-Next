@@ -45,11 +45,12 @@ public class PhantomBridgeClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
-        // TURN-37 (safety): the in-game automation harness (selftest, world-driver, gui1211 windowed
-        // checks, synthetic stubs, world-join warm-up, /give / setBlock / onUse automation) must NEVER
-        // auto-run in a normal player session. The selftest/smoke are no longer Fabric entrypoints
-        // (see fabric.mod.json) and are manually armed HERE only when their explicit dev flags are set;
-        // everything else in this initializer is bridge/proxy logic (screens + BER) or lightweight logs.
+        // TURN-37/TURN-38 (safety split): the in-game AUTOMATION harness (selftest, world-driver, gui1211
+        // windowed checks, synthetic stubs, /give / setBlock / onUse clicks) must NEVER auto-run in a
+        // normal player session — it is manually armed HERE only when -Dphantom.selftest=true (explicit
+        // dev flag). The world-join SHADOW WARM-UP is BOOTSTRAP, not automation (see below), so it is
+        // enabled BY DEFAULT with NO flags. Everything else in this initializer is bridge/proxy logic
+        // (screens + BER) or lightweight logs.
         boolean selftest = "true".equalsIgnoreCase(System.getProperty("phantom.selftest", "false"));
         if (selftest) {
             try {
@@ -80,11 +81,14 @@ public class PhantomBridgeClient implements ClientModInitializer {
         } catch (Throwable t) {
             LOG.warn("phantom.visual: MtnProxyChestScreen registration failed: " + t.getMessage());
         }
-        // MTN-LOGIC-006 warm-up: DEV-ONLY (selftest flag). Pre-creates the 1.7.10 shadow world / stub at
-        // world join so the first naturally-placed chest does not stall on lazy shadow bootstrap. Gated
-        // behind -Dphantom.selftest=true by TURN-37: in a NORMAL player session (no dev flags) this does
-        // not run — no shadow bootstrap, no synthetic stub, no automatic work on world join.
-        if (selftest) {
+        // MTN-LOGIC-006 / TURN-38 (#1): world-join SHADOW WARM-UP is BOOTSTRAP — enabled by default with
+        // NO -D flags, exactly like the bootstrap dim/registry setup. It pre-creates the single 1.7.10
+        // shadow world / stub IN THE BACKGROUND at world join so the first naturally-placed chest never
+        // stalls on lazy shadow bootstrap. It does NOT /give, does NOT setBlock, does NOT click/open a
+        // world, does NOT create a synthetic player, and does NOT mutate world/inventory. Real automation
+        // (selftest, world-driver, /give, place/click/break, synthetic stub, gui1211) stays behind
+        // -Dphantom.selftest=true.
+        try {
             ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
                 try {
                     MtnLogicBridge.warmUpShadowWorld();
@@ -92,6 +96,9 @@ public class PhantomBridgeClient implements ClientModInitializer {
                     LOG.warn("phantom.logic: world-join shadow warm-up failed (swallowed): " + t.getMessage());
                 }
             });
+            LOG.info("phantom.bridge: world-join shadow warm-up armed (bootstrap, ON by default, async)");
+        } catch (Throwable t) {
+            LOG.warn("phantom.bridge: world-join shadow warm-up arm failed: " + t.getMessage());
         }
         // MTN-VISUAL-002: register the generated pack as an ALWAYS_ENABLED builtin pack at client
         // init, i.e. BEFORE the first resource reload/bake (not from CLIENT_STARTED).
