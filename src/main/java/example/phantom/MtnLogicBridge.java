@@ -96,6 +96,11 @@ public final class MtnLogicBridge {
     /** Wall-clock of the last dispatchOnUse ENTRY, for the open-latency log (ms since the click). */
     private static volatile long lastClickWallMs = -1L;
     public static long lastClickWallMs() { return lastClickWallMs; }
+    /** Turn-38: true when the LAST dispatchOnUse DEFERRED because the shadow Overworld was not ready —
+     *  the caller (MtnProxyBlock.onUse) MUST then NOT open the proxy container / fall through to the
+     *  wrong UI. Reset on every dispatch entry. */
+    private static volatile boolean lastDispatchDeferred = false;
+    public static boolean wasDispatchDeferred() { return lastDispatchDeferred; }
     /** At most ONE Unsafe-stub IntegratedServer may exist per JVM (shared MinecraftServer/FML statics);
      *  a pending one blocks re-entry so te.open/onUse cannot pile up parallel "ShadowWorld" servers. */
     private static volatile boolean shadowStubInFlight = false;
@@ -246,7 +251,10 @@ public final class MtnLogicBridge {
      * NPE. Returns the stub or null (failure logged; also break-proof under
      * {@code -Dphantom.breakShadowWorld=true}).
      */
-    private static Object buildMinecraftStub(ClassLoader cl) {
+    /** Package-private (not public): the Unsafe runtimeOnly Minecraft stub is CORE bootstrap, reused by
+     *  the dev-only testmod harness (PhantomDevShadow) and by {@link #ensureShadowWorld} — but it is NOT
+     *  a public automation entry point of the production bridge. */
+    static Object buildMinecraftStub(ClassLoader cl) {
         if (breakShadowWorld.get()) {
             LOG.warn("phantom.logic: BREAK-PROOF (-Dphantom.breakShadowWorld=true) — shadow stub disabled");
             return null;
@@ -345,11 +353,11 @@ public final class MtnLogicBridge {
         }
     }
 
-    /**
-     * Create a {@code ShadowWorld} IntegratedServer from a (stub or real) Minecraft instance and bind it
-     * into {@link #phantomServer} / {@link #phantomWorldServer}. Returns true once a world server exists.
-     */
-    private static boolean createShadowServer(ClassLoader cl, Object mc) {
+    /** Create a {@code ShadowWorld} IntegratedServer from a (stub or real) Minecraft instance and bind it
+     *  into {@link #phantomServer} / {@link #phantomWorldServer}. Returns true once a world server exists.
+     *  Package-private (not public): IntegratedServer bootstrap — core (shared by prod + dev harness),
+     *  never a public automation hook. */
+    static boolean createShadowServer(ClassLoader cl, Object mc) {
         try {
             Class<?> mcCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.client.Minecraft");
             Class<?> msCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.server.MinecraftServer");
@@ -408,26 +416,24 @@ public final class MtnLogicBridge {
                     }
                     if (ws0 != null) {
                         phantomWorldServer = ws0;
-                        // TURN-35/TURN-38 latency: the 1.7.10 IntegratedServer's spawn-area preparation
-                        // continues in the background AFTER worldServers[0] appears. If a block/TE access
-                        // hits a not-yet-generated shadow chunk mid-game, the 1.21.1 server thread blocks
-                        // until the prep catches up (a one-off "Can't keep up ... behind"). Wait until the
-                        // shadow world has actually started ticking (totalWorldTime > 0 -> initializeServer
-                        // incl. spawn prep finished) so ALL later shadow access finds generated chunks and
-                        // never stalls gameplay. This runs on the background warm-up thread (async), so the
-                        // join/placement/click paths are never blocked by it.
+                        // TURN-35/TURN-38 latency/ticks: the DISPATCH readiness gate is the Overworld being
+                        // REGISTERED (DimensionManager.getWorld(0) != null — done during our own
+                        // loadAllWorlds above), NOT the run loop ticking. Seed/tick progress is logged for
+                        // ~1s here purely as telemetry; we must NEVER block 30-60s on totalWorldTime (the
+                        // run loop is environmental and dispatch must not depend on it).
                         long t0 = System.currentTimeMillis();
                         long wt = -1;
-                        while (System.currentTimeMillis() < t0 + 60000L) {
+                        while (System.currentTimeMillis() < t0 + 1500L) {
                             try {
                                 wt = ((Number) ws0.getClass().getMethod("getTotalWorldTime").invoke(ws0)).longValue();
-                                if (wt >= 10) break;
+                                if (wt >= 1) break;
                             } catch (Throwable ignore) { }
-                            Thread.sleep(250L);
+                            try { Thread.sleep(150L); } catch (InterruptedException ie) { break; }
                         }
                         LOG.info("phantom.logic: shadow world obtained after startServerThread: "
                                 + ws0.getClass().getSimpleName() + " (spawn ready, totalWorldTime="
-                                + wt + " after " + (System.currentTimeMillis() - t0) + "ms)");
+                                + wt + " after " + (System.currentTimeMillis() - t0) + "ms"
+                                + ", overworldLoaded=" + shadowOverworldLoaded(cl) + ")");
                         shadowStubInFlight = false;   // the stub allocation window is over (single build)
                         return true;
                     }
@@ -440,18 +446,6 @@ public final class MtnLogicBridge {
         }
         shadowStubInFlight = false;   // allow a later retry (shadow server may have died)
         return false;
-    }
-
-    /** Force the RE-free Unsafe-stub shadow path (manual-gameplay path) for the dev shadow check. */
-    public static boolean forceShadowStub(ClassLoader cl) {
-        if (phantomWorldServer != null) {
-            LOG.info("phantom.logic: forceShadowStub — shadow world already present ("
-                    + phantomWorldServer.getClass().getSimpleName() + "); reusing it");
-            return true;
-        }
-        Object mc = buildMinecraftStub(cl);
-        if (mc == null) return false;
-        return createShadowServer(cl, mc);
     }
 
     /** Turn-38 (#1/#4): world-join SHADOW WARM-UP — BOOTSTRAP (enabled by default, no -D flags). Creates
@@ -467,22 +461,82 @@ public final class MtnLogicBridge {
             LOG.info("phantom.logic: shadow warm-up already started — single living server; not re-building");
             return;
         }
-        LOG.info("phantom.logic: shadow warm-up START (background; bootstrap only — no world/inventory mutation)");
+        LOG.info("phantom.logic: shadow warm-up START (background; bootstrap only — no world/inventory mutation)"
+                + " loaderState=" + loaderState(cl));
         Thread t = new Thread(() -> {
             long t0 = System.currentTimeMillis();
             try {
                 ensureShadowWorld(cl);
-                waitForShadowReady(cl, 90000L, "world-join warm-up");
+                // Turn-38 (#4): the DISPATCH gate is the Overworld being registered (not ticking), which
+                // happens during our own loadAllWorlds (sub-second on FLAT). Wait up to a few seconds for
+                // it, and report tick progress so a non-ticking run loop stays VISIBLE (diagnostic), but
+                // do NOT block minutes on it.
+                waitForShadowReady(cl, 12000L, "world-join warm-up");
+                // Tick/lifecycle diagnostic: confirm the run loop actually entered, or log why not.
+                long tTick0 = System.currentTimeMillis();
+                long wt = -1L;
+                boolean inRunLoop = false;
+                while (System.currentTimeMillis() - tTick0 < 3000L) {
+                    inRunLoop = shadowServerInRunLoop(cl);
+                    wt = shadowTotalWorldTime(cl);
+                    if (inRunLoop && wt >= 1L) break;
+                    try { Thread.sleep(200L); } catch (InterruptedException ie) { break; }
+                }
+                if (inRunLoop && wt >= 1L) {
+                    LOG.info("phantom.logic: shadow run loop LIVE — totalWorldTime=" + wt
+                            + " (ticking after " + (System.currentTimeMillis() - tTick0) + "ms)");
+                } else {
+                    LOG.warn("phantom.logic: shadow server did NOT enter its run loop within 3s — "
+                            + "FML server-start may have failed; alive=" + shadowAlive(cl)
+                            + " overworldLoaded=" + shadowOverworldLoaded(cl)
+                            + " serverIsInRunLoop=" + inRunLoop + " totalWorldTime=" + wt
+                            + " loaderState=" + loaderState(cl)
+                            + " (dispatch still works whenever Overworld is registered)");
+                }
                 lastShadowWarmupMs = System.currentTimeMillis() - t0;
                 LOG.info("phantom.logic: shadow warm-up DONE after " + lastShadowWarmupMs + "ms"
-                        + " (overworldLoaded=" + shadowOverworldLoaded(cl)
-                        + ", totalWorldTime=" + Math.max(0L, shadowTotalWorldTime(cl)) + ")");
+                        + " (dispatchReady=" + shadowDispatchReady(cl)
+                        + ", overworldLoaded=" + shadowOverworldLoaded(cl)
+                        + ", totalWorldTime=" + Math.max(0L, shadowTotalWorldTime(cl))
+                        + ", loaderState=" + loaderState(cl) + ")");
             } catch (Throwable e) {
                 LOG.warn("phantom.logic: shadow warm-up failed (swallowed): " + e.getMessage());
             }
         }, "phantom-shadow-warmup");
         t.setDaemon(true);
         t.start();
+    }
+
+    /** Turn-38 (#3 knock-on): the ACTUAL DISPATCH readiness — the shadow Overworld is registered in
+     *  {@code DimensionManager} so player-stub/server writes no longer throw "Cannot Hotload Dim: Overworld
+     *  is not Loaded!". Deliberately does NOT depend on {@code totalWorldTime} (the server Run loop is
+     *  environmental; Overworld registration happens on our own loadAllWorlds and is what gates dispatch). */
+    private static boolean shadowDispatchReady(ClassLoader cl) {
+        return phantomWorldServer != null && phantomServer != null && shadowAlive(cl) && shadowOverworldLoaded(cl);
+    }
+
+    /** Is the shadow server's dedicated run loop live (serverIsInRunLoop)? Diagnostics only — dispatch
+     *  does NOT require it (see {@link #shadowDispatchReady}). */
+    private static boolean shadowServerInRunLoop(ClassLoader cl) {
+        if (cl == null || phantomServer == null) return false;
+        try {
+            return Boolean.TRUE.equals(phantomServer.getClass().getMethod("serverIsInRunLoop").invoke(phantomServer));
+        } catch (Throwable t) {
+            try {
+                return shadowTotalWorldTime(cl) >= 1L;
+            } catch (Throwable t2) { return false; }
+        }
+    }
+
+    /** The 1.7.10 FML Loader state (e.g. AVAILABLE) — diagnostics for the shadow run-loop check. */
+    private static Object loaderState(ClassLoader cl) {
+        if (cl == null) return "?";
+        try {
+            Class<?> loader = cl.loadClass("mtn.forge_layer.cpw.mods.fml.common.Loader");
+            return loader.getMethod("getLoaderState").invoke(loader.getMethod("instance").invoke(null));
+        } catch (Throwable t) {
+            return "?(" + t.getClass().getSimpleName() + ")";
+        }
     }
 
     /** Turn-38 (#3): is the 1.7.10 shadow Overworld actually loaded ({@code DimensionManager.getWorld(0)}
@@ -512,11 +566,9 @@ public final class MtnLogicBridge {
         }
     }
 
-    /** Turn-38 (#3): wait (bounded, non-blocking when already ready) until the shadow server's Overworld
-     *  is loaded AND ticking. Used by the background warm-up (long bound) and by {@code dispatchOnUse}
-     *  (short dispatch gate, so a click after join never sees "Overworld is not Loaded!" and never
-     *  silently falls back to a block/iron54 open). Does NOT start a build itself — the warm-up thread
-     *  owns the single build slot. Logs the wait + readiness explicitly. */
+    /** Turn-38 (#3): wait (bounded, non-blocking when already ready) until the shadow Overworld is
+     *  registered (see {@link #shadowDispatchReady}). Used by the background warm-up only — dispatch itself
+     *  never blocks, it DEFERS when not ready. Logs the wait + readiness + tick progress explicitly. */
     public static boolean waitForShadowReady(ClassLoader cl, long timeoutMs, String label) {
         if (cl == null) return false;
         long t0 = System.currentTimeMillis();
@@ -591,6 +643,12 @@ public final class MtnLogicBridge {
      * Uses the public ctor so no Unsafe is needed. Sets position, yaw, pitch from the player.
      */
     public static Object buildPlayerStub(Object server, Object world, String playerName, double x, double y, double z, float yaw, float pitch) {
+        return buildPlayerStub(server, world, playerName, x, y, z, yaw, pitch, false);
+    }
+
+    /** {@link #buildPlayerStub} with 1.7.10 creative-mode propagation (so an upgrade item in Creative is
+     *  handled like Creative: the mod does not decrement inventory and the 1.21.1 stack is left intact). */
+    public static Object buildPlayerStub(Object server, Object world, String playerName, double x, double y, double z, float yaw, float pitch, boolean isCreative) {
         ClassLoader cl = phantomCL;
         if (cl == null) return null;
         try {
@@ -619,6 +677,9 @@ public final class MtnLogicBridge {
                 pitchF.setFloat(player, pitch);
             } catch (Exception ignore) { }
 
+            // Turn-38 (#3): propagate 1.21.1 Creative into the 1.7.10 stub capabilities so the mod (e.g.
+            // chest upgrades) applies Creative semantics (no 1.7.10-side consumption / inventory decrement).
+            applyCreativeToStub(player, isCreative, cl);
             return player;
         } catch (Throwable t) {
             LOG.warn("phantom.logic: player stub build failed", t);
@@ -631,6 +692,11 @@ public final class MtnLogicBridge {
      * Used for upgrade/consumable item dispatch where the held item matters.
      */
     public static Object buildPlayerStubWithItem(Object server, Object world, String playerName, double x, double y, double z, float yaw, float pitch, Object mainHandItem1211, ClassLoader cl) {
+        return buildPlayerStubWithItem(server, world, playerName, x, y, z, yaw, pitch, mainHandItem1211, cl, false);
+    }
+
+    /** {@link #buildPlayerStubWithItem} + 1.7.10 Creative propagation (see {@link #buildPlayerStub}). */
+    public static Object buildPlayerStubWithItem(Object server, Object world, String playerName, double x, double y, double z, float yaw, float pitch, Object mainHandItem1211, ClassLoader cl, boolean isCreative) {
         if (mainHandItem1211 == null) {
             return buildPlayerStub(server, world, playerName, x, y, z, yaw, pitch);
         }
@@ -660,6 +726,7 @@ public final class MtnLogicBridge {
                 pitchF.setFloat(player, pitch);
             } catch (Exception ignore) { }
 
+            applyCreativeToStub(player, isCreative, cl);
             // Set main hand item from the resolved 1.7.10 item (ItemStack.create() does not exist on
             // the layer; construct new ItemStack(item, 1) so getMainHandStack() is NOT null).
             try {
@@ -680,7 +747,21 @@ public final class MtnLogicBridge {
             return player;
         } catch (Throwable t) {
             LOG.warn("phantom.logic: player stub build with item failed: " + t.getMessage());
-            return buildPlayerStub(server, world, playerName, x, y, z, yaw, pitch);
+            return buildPlayerStub(server, world, playerName, x, y, z, yaw, pitch, isCreative);
+        }
+    }
+
+    /** Set the 1.7.10 stub's {@code capabilities.isCreativeMode} (generic reflection, no mod names). */
+    private static void applyCreativeToStub(Object player, boolean isCreative, ClassLoader cl) {
+        try {
+            Class<?> entityPlayerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
+            Object caps = entityPlayerCl.getField("capabilities").get(player);
+            if (caps == null) return;
+            Field crF = caps.getClass().getField("isCreativeMode");
+            crF.setBoolean(caps, isCreative);
+            LOG.info("phantom.logic: player stub capabilities.isCreativeMode=" + isCreative);
+        } catch (Throwable t) {
+            LOG.warn("phantom.logic: stub capabilities.isCreativeMode inject skipped: " + t.getMessage());
         }
     }
 
@@ -843,25 +924,36 @@ public final class MtnLogicBridge {
         }
         ClassLoader cl = phantomCL;
         if (cl == null) return false;
+        // Turn-38 (#3): Creative detection from the 1.21.1 player (generic). Propagated into the 1.7.10
+        // stub capabilities; also prevents any 1.21.1-side consume on the CREATIVE path.
+        boolean creative = player1211 instanceof net.minecraft.entity.player.PlayerEntity
+                && ((net.minecraft.entity.player.PlayerEntity) player1211).isCreative();
+        if (creative) {
+            LOG.info("phantom.logic: dispatchOnUse creative=true (1.21.1 player) — no consume applied");
+        }
         // Turn-38 (#3): OVERWORLD-READY GATE — dispatch must NOT touch the 1.7.10 shadow server / player
-        // / TE until the shadow Overworld (DimensionManager.getWorld(0)) is actually loaded AND ticking.
-        // Otherwise buildPlayerStubWithItem trips "Cannot Hotload Dim: Overworld is not Loaded!" and the
-        // click silently falls back to a block/iron54 open. The world-join warm-up builds the server in
-        // the background, so this gate is ~0ms in a normal click; it waits boundedly (only while a build
-        // is genuinely in flight), logs the wait, and NEVER silently falls back when still not ready.
-        if (phantomWorldServer == null) {
-            LOG.info("phantom.logic: dispatchOnUse shadow server not present yet — waiting for the "
-                    + "background warm-up (in-flight=" + isShadowStartInFlight() + ")");
-            ensureShadowWorld(cl);   // fast path: an in-flight build returns immediately
+        // / TE until the shadow Overworld (DimensionManager.getWorld(0)) is registered; otherwise
+        // buildPlayerStubWithItem trips "Cannot Hotload Dim: Overworld is not Loaded!" and the click
+        // silently falls back to a block/iron54 open. The world-join warm-up builds+registers the Overworld
+        // in the background (sub-second), so a normal click is ready at 0ms. When it is NOT ready, dispatch
+        // DEFERS (NO wait, NO wrong-container open): the 1.21.1 container is not opened and the interaction
+        // is retried by the player once the (still running) warm-up lands. This never blocks the 1.21.1
+        // server thread and never falls through to the wrong UI.
+        lastDispatchDeferred = false;
+        if (!shadowDispatchReady(cl)) {
+            ensureShadowWorld(cl);   // fast path: reuses a live/building server; never rebuilds here
+            if (!shadowDispatchReady(cl)) {
+                lastDispatchDeferred = true;
+                LOG.info("phantom.logic: dispatchOnUse DEFERRED — shadow Overworld not ready yet"
+                        + " (in-flight=" + isShadowStartInFlight() + ", alive="
+                        + (phantomWorldServer != null && phantomServer != null && shadowAlive(cl))
+                        + ", overworldLoaded=" + shadowOverworldLoaded(cl)
+                        + ", loaderState=" + loaderState(cl)
+                        + ") — interaction queued for the player to retry after warm-up; NO container opened");
+                return false;
+            }
         }
-        long gateT0 = System.currentTimeMillis();
-        boolean shadowReady = waitForShadowReady(cl, 5000L, "dispatch gate");
-        LOG.info("phantom.logic: dispatchOnUse shadow gate ready=" + shadowReady
-                + " waited=" + (System.currentTimeMillis() - gateT0) + "ms"
-                + (shadowReady ? "" : " — shadow Overworld NOT loaded; refusing silent block fallback"));
-        if (!shadowReady) {
-            return false;
-        }
+        LOG.info("phantom.logic: dispatchOnUse shadow gate ready=true waited=0ms (Overworld loaded)");
         try {
 
             // Get the 1.7.10 block/item by registry name
@@ -897,7 +989,7 @@ public final class MtnLogicBridge {
                 Class<?> itemCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item");
                 Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
                 Class<?> entityPlayerCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.entity.player.EntityPlayer");
-                playerStub = buildPlayerStubWithItem(phantomServer, shadowWorld, "PhantomTester", shadowX + 0.5, shadowY + 0.5, shadowZ + 0.5, 0, 0, mainHandItem1211, cl);
+                playerStub = buildPlayerStubWithItem(phantomServer, shadowWorld, "PhantomTester", shadowX + 0.5, shadowY + 0.5, shadowZ + 0.5, 0, 0, mainHandItem1211, cl, creative);
                 if (playerStub == null) {
                     LOG.info("phantom.logic: dispatchOnUse SKIPPED (player stub build failed)");
                     return false;
@@ -944,12 +1036,18 @@ public final class MtnLogicBridge {
                     if (Boolean.TRUE.equals(result)) {
                         lastItemOnUseFirstHandled = true;
                         // MTN-LOGIC-002: Apply player inventory diff to 1.21.1 player
-                        if (consumedDelta > 0) {
+                        // Turn-38 (#3): SUCCESS is decoupled from consumption — in Creative the mod does
+                        // not consume (stack stays x1) yet the upgrade still applied; we must NOT decrement
+                        // the 1.21.1 stack there. Survival semantics (consume 1, persist, drops) unchanged.
+                        if (consumedDelta > 0 && !creative) {
                             try {
                                 if (!Boolean.parseBoolean(System.getProperty("phantom.breakLogicSync", "false"))) {
                                     applyConsumedDelta(consumedDelta, player1211, cl);
                                 }
                             } catch (Exception ignore) { }
+                        } else if (consumedDelta > 0) {
+                            LOG.info("phantom.logic: creative — NOT consuming " + consumedDelta
+                                    + " on the 1.21.1 side (stack stays as-is)");
                         }
 
                         // MTN-LOGIC-002: Apply TE state changes to proxy BE
@@ -961,7 +1059,12 @@ public final class MtnLogicBridge {
                         } catch (Exception ignore) { }
 
                         dispatchSucceeded++;
-                        LOG.info("phantom.logic: dispatchOnUse onItemUseFirst SUCCESS for " + blockFullName + " -> result=true");
+                        boolean teChanged = teChanged(teBefore, teAfter);
+                        LOG.info("phantom.logic: dispatchOnUse onItemUseFirst SUCCESS for " + blockFullName
+                                + " -> result=true creative=" + creative + " consumed=" + consumedDelta
+                                + " teChanged=" + teChanged
+                                + " applyTEStateToProxy before(" + (teBefore == null ? "?" : teBefore.teInvSize + "," + teBefore.teTier)
+                                + ")->after(" + (teAfter == null ? "?" : teAfter.teInvSize + "," + teAfter.teTier) + ")");
                         return true;
                     }
                     Object fte = shadowTileEntityAt(x, y, z, cl);
@@ -983,7 +1086,7 @@ public final class MtnLogicBridge {
             }
 
             if (playerStub == null) {
-                playerStub = buildPlayerStubWithItem(phantomServer, shadowWorld, "PhantomTester", shadowX + 0.5, shadowY + 0.5, shadowZ + 0.5, 0, 0, mainHandItem1211, cl);
+                playerStub = buildPlayerStubWithItem(phantomServer, shadowWorld, "PhantomTester", shadowX + 0.5, shadowY + 0.5, shadowZ + 0.5, 0, 0, mainHandItem1211, cl, creative);
             }
             if (playerStub == null) {
                 LOG.info("phantom.logic: dispatchOnUse SKIPPED (player stub build failed)");
@@ -1217,6 +1320,16 @@ public final class MtnLogicBridge {
         }
 
         return snap;
+    }
+
+    /** True when the shadow TE state materially changed between two snapshots (invSize / tier / meta).
+     *  Used to decouple item-path SUCCESS from consumption (Turn-38 #3): in Creative consumed=0 but the
+     *  TE still went iron 54 -> gold 81, which is a real handled upgrade. */
+    private static boolean teChanged(ShadowTEState a, ShadowTEState b) {
+        if (a == null || b == null) return a != b;   // any null-vs-something counts as a change
+        return a.teInvSize != b.teInvSize
+                || !java.util.Objects.equals(a.teTier, b.teTier)
+                || a.blockMetadata != b.blockMetadata;
     }
 
     /**

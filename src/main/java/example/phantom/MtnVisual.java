@@ -435,14 +435,17 @@ public final class MtnVisual {
         return "";
     }
 
-    /** Chest blocks: prefer a tier chest texture (model/ of the mod, or a blocks/<name> chest). */
+    /** Chest blocks: resolve a tier chest texture GENERICALLY from the 1.7.10 mod's OWN shipped assets —
+     *  never from a hardcoded mod/block name. Candidates: the captured icon, the captured block short-name
+     *  (and its "block" prefix-stripped form, e.g. blockironchest -> ironchest), then a scan of the mod's
+     *  textures/model/ dir for any "*chest.png" (IronChest ships textures/model/ironchest.png & co.). The
+     *  chosen model texture is copied to textures/block/<shortName>.png for the cube icon; the in-world
+     *  BER uses the model texture directly (see MtnChestRenderer — the single documented tier->file rule). */
     private static String ensureChestTexture(Path assets, String shortName, String icon, String fallbackTex) {
-        // try known chest texture names in texture/model/
         List<String> names = new ArrayList<>();
         if (icon != null && !icon.isEmpty()) names.add(icon);
         names.add(shortName);
         names.add(shortName.replace("block", ""));
-        names.add("ironchest");
         for (String c : names) {
             if (c.isEmpty()) continue;
             Path m = assets.resolve("textures/model").resolve(c + ".png");
@@ -457,11 +460,27 @@ public final class MtnVisual {
             Path b = assets.resolve("textures/block").resolve(shortName + ".png");
             if (Files.isRegularFile(b)) return shortName;
         }
+        // Generic fallback: scan the mod's textures/model/ for any chest model texture (no names).
+        try (java.util.stream.Stream<Path> s = Files.list(assets.resolve("textures/model"))) {
+            java.util.List<Path> chests = s.filter(p -> p.getFileName().toString().toLowerCase(java.util.Locale.ROOT).contains("chest"))
+                    .collect(java.util.stream.Collectors.toList());
+            if (!chests.isEmpty()) {
+                String m = chests.get(0).getFileName().toString().replace(".png", "");
+                try {
+                    Path texDir = assets.resolve("textures/block");
+                    Files.createDirectories(texDir);
+                    Files.copy(assets.resolve("textures/model").resolve(m + ".png"),
+                            texDir.resolve(shortName + ".png"), StandardCopyOption.REPLACE_EXISTING);
+                    return shortName;
+                } catch (Throwable t) { }
+            }
+        } catch (Throwable t) { }
         return fallbackTex;
     }
 
     private static String shorten(String s) {
-        // irongoldupgrade -> ironGoldUpgrade style not generic; drop leading "block" for blocks already handled
+        // Display-name shortening is intentionally a no-op here: the captured 1.7.10 block name is used
+        // as-is; humanizing (snake->camel etc.) happens in MtnVisual.humanize. No per-mod special cases.
         return s;
     }
 

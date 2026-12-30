@@ -1574,7 +1574,7 @@ public final class MtnTeChecks {
                             if (cl == null) return false;
                             ServerPlayerEntity sp = server.getPlayerManager().getPlayerList().get(0);
                             if (sp == null) return false;
-                            if (!MtnLogicBridge.forceShadowStub(cl)) {
+                            if (!PhantomDevShadow.forceShadowStub(cl)) {
                                 log("dev.shadow: forceShadowStub FAILED (break=" + MtnLogicBridge.isShadowWorldBroken() + ")");
                                 return false;
                             }

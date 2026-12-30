@@ -273,6 +273,13 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
         } catch (Throwable t) {
             LOG.warn("phantom.te.open: logic bridge dispatch failed (non-fatal): " + t.getMessage());
         }
+        // Turn-38 (#3): when dispatch DEFERRED because the shadow Overworld was not ready, do NOT open the
+        // wrong container (iron/54) and do NOT mutate anything — swallow the click and let the player retry
+        // once the background warm-up has registered the Overworld. Never fall through to a wrong UI.
+        if (MtnLogicBridge.wasDispatchDeferred()) {
+            LOG.info("phantom.te.open: shadow not ready yet — interaction deferred (container NOT opened) at " + pos);
+            return ActionResult.SUCCESS;
+        }
         // "item handled" ONLY when the 1.7.10 onItemUseFirst path itself returned true; the
         // Block.onBlockActivated fallback carrying the click is NOT item-handled (the container must
         // then open). -Dphantom.breakPlacementHook therefore also fails the natural-upgrade path.

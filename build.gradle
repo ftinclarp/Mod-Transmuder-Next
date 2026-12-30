@@ -223,3 +223,37 @@ tasks.named('remapJar') {
     archiveBaseName = 'mod-transmuder-next'
     archiveVersion = ''
 }
+
+// TURN-38 (B): the dev harness (selftest/smoke/world-driver/MtnTeChecks/MtnGuiChecks/MtnTeImport +
+// PhantomDevDriver) lives in the TESTMOD source set (src/testmod) — on the DEV run classpath only,
+// NEVER part of the production jar. remapDevJar is a drop-in dev jar (production jar + this one staged
+// together reproduce the old dev selftest runs; production runs stage ONLY mod-transmuder-next.jar).
+configurations {
+    testmodExtra  // resolvable extras (none today; the dev harness only uses main + JDK)
+}
+sourceSets {
+    testmod {
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath + configurations.testmodExtra
+        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath + configurations.testmodExtra
+    }
+}
+// wire the testmod output into the dev runClient classpath
+tasks.named("runClient", JavaExec) {
+    classpath += sourceSets.testmod.runtimeClasspath
+    classpath += sourceSets.testmod.output
+}
+// raw dev jar (named), then remap it to intermediary so it resolves against the production jar's
+// (intermediary) main classes — junkLoom 1.8 does not auto-create testmodJar any more.
+tasks.register('devJar', Jar) {
+    from sourceSets.testmod.output
+    archiveBaseName = 'mod-transmuder-next-dev-raw'
+    archiveVersion = ''
+}
+tasks.register('remapDevJar', net.fabricmc.loom.task.RemapJarTask) {
+    dependsOn devJar
+    inputFile.set(tasks.named('devJar').flatMap { it.archiveFile })
+    classpath.from(sourceSets.main.compileClasspath, sourceSets.testmod.compileClasspath)
+    targetNamespace = 'intermediary'
+    archiveBaseName = 'mod-transmuder-next-dev'
+    archiveVersion = ''
+}

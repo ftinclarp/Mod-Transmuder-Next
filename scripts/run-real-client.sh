@@ -70,6 +70,19 @@ PY
 else
   echo "real: WARN — no fabric-api fat jar in instance mods; using instance mods as-is"
 fi
+# TURN-38 (B): the dev harness (selftest/smoke/world-driver) is a SEPARATE testmod jar
+# (build/libs/mod-transmuder-next-dev.jar), never part of the production jar. Stage it along with the
+# production jar ONLY when explicit dev flags are requested; a plain no-flag launch stages the
+# production jar alone (zero in-game automation).
+if [ "${#MYARGS[@]}" -gt 0 ]; then
+  DEV_JAR="$SCRIPT_DIR/../build/libs/mod-transmuder-next-dev.jar"
+  if [ -f "$DEV_JAR" ]; then
+    cp -p "$DEV_JAR" "$STAGE/mods/mod-transmuder-next-dev.jar"
+    echo "real: staged DEV testmod jar (mod-transmuder-next-dev.jar) for flags ${MYARGS[*]}"
+  else
+    echo "real: WARN — dev flags set but $DEV_JAR missing (run ./gradlew remapDevJar); dev harness unavailable"
+  fi
+fi
 
 # classpath: launcher-stand libraries + vanilla + staging mods (one java -cp, like the launcher)
 CLASSPATH="$(python3 - "$LAUNCHER_STAND" "$VANILLA_JAR" "$STAGE/mods" <<'PY'

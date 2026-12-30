@@ -51,11 +51,19 @@ public class PhantomBridgeClient implements ClientModInitializer {
         // dev flag). The world-join SHADOW WARM-UP is BOOTSTRAP, not automation (see below), so it is
         // enabled BY DEFAULT with NO flags. Everything else in this initializer is bridge/proxy logic
         // (screens + BER) or lightweight logs.
+        // Turn-38 (B): the dev harness (selftest/smoke/world-driver/MtnTeChecks/MtnGuiChecks/MtnTeImport)
+        // lives in the loom TESTMOD source set and is NOT part of the production jar. It is armed here
+        // reflectively (dev run-classpath only): with the explicit dev flag it runs, in a plain
+        // production launch the class is absent and the arm is skipped. No production dependency on it.
         boolean selftest = "true".equalsIgnoreCase(System.getProperty("phantom.selftest", "false"));
         if (selftest) {
             try {
-                new PhantomSelftest().onInitializeClient();
-                LOG.info("phantom.bridge: selftest armed (-Dphantom.selftest=true)");
+                Object dev = Class.forName("example.phantom.PhantomSelftest").getDeclaredConstructor().newInstance();
+                dev.getClass().getMethod("onInitializeClient").invoke(dev);
+                LOG.info("phantom.bridge: selftest armed (-Dphantom.selftest=true, dev/testmod harness)");
+            } catch (ClassNotFoundException e) {
+                LOG.warn("phantom.bridge: selftest requested but PhantomSelftest is NOT on the classpath "
+                        + "(production jar) — arm requires the dev/mod-transmuder-next-dev testmod jar");
             } catch (Throwable t) {
                 LOG.error("phantom.bridge: selftest arm failed: " + t, t);
             }
@@ -63,8 +71,11 @@ public class PhantomBridgeClient implements ClientModInitializer {
         // smoke is its own opt-in harness (-Dphantom.smoke=true), independent of selftest (matrix use).
         if ("true".equalsIgnoreCase(System.getProperty("phantom.smoke", "false"))) {
             try {
-                new PhantomSmoke().onInitializeClient();
-                LOG.info("phantom.bridge: smoke armed (-Dphantom.smoke=true)");
+                Object dev = Class.forName("example.phantom.PhantomSmoke").getDeclaredConstructor().newInstance();
+                dev.getClass().getMethod("onInitializeClient").invoke(dev);
+                LOG.info("phantom.bridge: smoke armed (-Dphantom.smoke=true, dev/testmod harness)");
+            } catch (ClassNotFoundException e) {
+                LOG.warn("phantom.bridge: smoke requested but PhantomSmoke is NOT on the classpath (production jar)");
             } catch (Throwable t) {
                 LOG.error("phantom.bridge: smoke arm failed: " + t, t);
             }
