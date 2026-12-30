@@ -243,6 +243,9 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
 
     @Override
     protected ActionResult onUse(BlockState state, World world, BlockPos pos, PlayerEntity player, BlockHitResult hit) {
+        // TURN-46 (#5): the open/click entry timestamp — openLatency is measured from HERE (the actual
+        // click), not from the last dispatch/placement bookkeeping.
+        MtnLogicBridge.markClickEntry();
         if (Boolean.parseBoolean(System.getProperty("phantom.breakTeOpen", "false"))) {
             LOG.info("phantom.te.open: BREAK-PROOF (-Dphantom.breakTeOpen=true) — right-click ignored at " + pos);
             return ActionResult.SUCCESS;

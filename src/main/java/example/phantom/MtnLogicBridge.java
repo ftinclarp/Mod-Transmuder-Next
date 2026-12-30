@@ -96,6 +96,10 @@ public final class MtnLogicBridge {
     /** Wall-clock of the last dispatchOnUse ENTRY, for the open-latency log (ms since the click). */
     private static volatile long lastClickWallMs = -1L;
     public static long lastClickWallMs() { return lastClickWallMs; }
+    /** TURN-46 (#5): mark the ABSOLUTE click/open entry (called at the top of MtnProxyBlock.onUse) so
+     *  {@code openLatency} always measures from the actual open click — independently of the dispatch
+     *  path / placement hook / deferred branches — never from a stale last-dispatch timestamp. */
+    public static void markClickEntry() { lastClickWallMs = System.currentTimeMillis(); }
     /** Turn-38: true when the LAST dispatchOnUse DEFERRED because the shadow Overworld was not ready —
      *  the caller (MtnProxyBlock.onUse) MUST then NOT open the proxy container / fall through to the
      *  wrong UI. Reset on every dispatch entry. */
@@ -1093,10 +1097,38 @@ public final class MtnLogicBridge {
                 return false;
             }
 
-            // Place block in shadow world if not already there
+            // TURN-46 (#1/#2): IDEMPOTENT "place block in shadow world if not already there". NEVER
+            // call setBlock(...,0,3) on an EXISTING chest: 1.7.10 World.setBlock -> Chunk.func_150807_a
+            // full-REPLACES the block+TileEntity when the new metadata differs (a gold chest at A has
+            // the SAME BlockIronChest instance but a different type-metadata), so an unconditional
+            // setBlock(x,y,z, block, 0, 3) on an upgraded gold chest RE-CREATES it as a default iron/54
+            // TileEntity -> opening any non-default chest silently downgraded it to iron/54.
+            // The block is materialized ONLY when the shadow pos does not already carry our target
+            // block; an existing same-block chest (any tier metadata) is left completely untouched.
             Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
-            worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
-                    .invoke(shadowWorld, shadowX, mapY1710(shadowY), shadowZ, block, 0, 3);
+            {
+                Object curBlock = worldCl.getMethod("getBlock", int.class, int.class, int.class)
+                        .invoke(shadowWorld, shadowX, mapY1710(shadowY), shadowZ);
+                boolean alreadyBlock = false;
+                if (curBlock != null) {
+                    try {
+                        Object reg = blockCl.getField("blockRegistry").get(null);
+                        String curName = String.valueOf(reg.getClass()
+                                .getMethod("getNameForObject", Object.class).invoke(reg, curBlock));
+                        alreadyBlock = blockFullName.equalsIgnoreCase(curName);
+                    } catch (Throwable ignore) { }
+                }
+                int sy = mapY1710(shadowY);
+                if (!alreadyBlock) {
+                    worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
+                            .invoke(shadowWorld, shadowX, sy, shadowZ, block, 0, 3);
+                    LOG.info("phantom.logic: block-activation setBlock " + blockFullName + " at ("
+                            + shadowX + "," + sy + "," + shadowZ + ") (was " + curBlock + ")");
+                } else {
+                    LOG.info("phantom.logic: block-activation already present (no setBlock; tier/metadata of "
+                            + blockFullName + " at (" + shadowX + "," + sy + "," + shadowZ + ") left untouched)");
+                }
+            }
 
             // Call Block.onBlockActivated
             Method onBlockActivated = blockCl.getMethod("onBlockActivated",
@@ -1343,6 +1375,18 @@ public final class MtnLogicBridge {
         if (teAfter == null) return;
 
         try {
+            // TURN-46 (#2/#4): hard per-pos binding. Only ever mirror the shadow TE at THIS proxy's own
+            // mapped position. A snapshot sourced from any other position (stale/last/wrong chest) must
+            // NEVER rewrite this proxy's tier/invSize/rows — otherwise opening A could be downgraded from
+            // another chest's state. A missing/default shadow TE keeps the proxy's own persisted NBT.
+            if (teAfter.tePos != null
+                    && (teAfter.tePos[0] != x || teAfter.tePos[1] != mapY1710(y) || teAfter.tePos[2] != z)) {
+                LOG.warn("phantom.logic: applyTEStateToProxy POS-MISMATCH — shadow snapshot at "
+                        + java.util.Arrays.toString(teAfter.tePos) + " != mapped proxy ("
+                        + x + "," + mapY1710(y) + "," + z + ") for (" + x + "," + y + "," + z
+                        + "); NOT applying (cross-chest state guard)");
+                return;
+            }
             LOG.info("phantom.logic: applyTEStateToProxy: before(invSize=" + teBefore.teInvSize + ", tier=" + teBefore.teTier + ")"
                     + " -> after(invSize=" + teAfter.teInvSize + ", tier=" + teAfter.teTier + ")");
 

@@ -21,3 +21,20 @@ Run (needs the repo's 1.7.10 mods dir + extracted payload):
   /usr/lib/jvm/java-21-openjdk/bin/java -Djava.library.path=/tmp/mtn-payload/mtn_payload/1.7.10/natives \
       -cp /tmp/mtn-diag/out Diag /tmp/gh <repo>/run/mods /tmp/mtn-payload/mtn_payload/1.7.10 /nonexistent --fml
   # PASS = "PASS: server ticked"
+
+## TURN-46: cross-chest isolation + downgrade-mechanism proof (Diag2.java)
+
+Headless two-position probe against the REAL shadow server (vanilla chest, emerald marker):
+
+1. `ISO: PASS - shadow TE storage is PER-POS` — placing a second chest at B does NOT clobber A
+   (A te identity unchanged, A slot0 keeps `minecraft:emerald`, B fresh/null, A!=B distinct objects).
+   Conclusive: there is NO shared/global/last shadow-TE across positions.
+
+2. `MECH: OLD setBlock(0,3) ... slot0 emerald -> null (state lost = the downgrade mechanism)` then
+   `MECH: GUARDED ... slot0 emerald (state preserved)` + `ISO: PASS - mechanism + guard proven` —
+   1.7.10 `World.setBlock -> Chunk.func_150807_a` FULL-REPLACES a same-block chest when the new
+   metadata differs, so the old open-path `setBlock(...,0,3)` re-created an upgraded gold chest as a
+   default iron/54 TileEntity on every empty-hand open (the reported A->iron/54 downgrade). The
+   guarded idempotent materialize (skip setBlock when the same block is already present) preserves it.
+
+Run: same as Diag (class `Diag2`).
