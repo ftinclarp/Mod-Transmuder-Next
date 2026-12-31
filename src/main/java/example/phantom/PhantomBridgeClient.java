@@ -85,10 +85,13 @@ public class PhantomBridgeClient implements ClientModInitializer {
         // the client renders the full 9-row grid instead of crashing on the vanilla 6-row type.
         try {
             MtnProxyBlock.initScreenHandlerTypes();
-            net.minecraft.client.gui.screen.ingame.HandledScreens.register(MtnProxyBlock.GENERIC_9X7, MtnProxyChestScreen::new);
-            net.minecraft.client.gui.screen.ingame.HandledScreens.register(MtnProxyBlock.GENERIC_9X8, MtnProxyChestScreen::new);
-            net.minecraft.client.gui.screen.ingame.HandledScreens.register(MtnProxyBlock.GENERIC_9X9, MtnProxyChestScreen::new);
-            LOG.info("phantom.visual: registered MtnProxyChestScreen for generic_9x7/8/9");
+            // TURN-49 (#C): register the fully-generic chest screen for EVERY rows 7..MAX_ROWS handler type
+            // (9-row and 12-row chests both open at their measured row count — no silent 9-row cap).
+            for (net.minecraft.screen.ScreenHandlerType<MtnProxyScreenHandler> t : MtnProxyBlock.proxyScreenHandlerTypes()) {
+                net.minecraft.client.gui.screen.ingame.HandledScreens.register(t, MtnProxyChestScreen::new);
+            }
+            LOG.info("phantom.visual: registered MtnProxyChestScreen for generic_9x7..9x"
+                    + MtnProxyBlock.MAX_ROWS);
         } catch (Throwable t) {
             LOG.warn("phantom.visual: MtnProxyChestScreen registration failed: " + t.getMessage());
         }
@@ -155,11 +158,11 @@ public class PhantomBridgeClient implements ClientModInitializer {
                     + " (host ticks quietly then scheduleStop(); phantom 1.7.10 boots/renders meanwhile)");
             ClientTickEvents.END_CLIENT_TICK.register(mc -> {
                 if (System.currentTimeMillis() >= targetMs && mc.getWindow() != null) {
-                    // MTN-WORKING-COVERAGE-002: if the phantom was driven into a world, save+stop it
-                    // (integrated server stopServer -> NBT/RegionFile) before the host exits.
-                    if (Boolean.parseBoolean(System.getProperty("phantom.worldDriven", "false"))) {
-                        PhantomBridge.cleanShutdownPhantomWorld();
-                    }
+                    // MTN-WORKING-COVERAGE-002: if a shadow/phantom integrated server is live, save+stop it
+                    // (stopServer -> NBT/RegionFile) before the host exits. cleanShutdownPhantomWorld is
+                    // fully null-guarded (no server / no client -> safe no-op), so it runs unconditionally —
+                    // the prod jar carries no "worldDriven" dev-harness key.
+                    PhantomBridge.cleanShutdownPhantomWorld();
                     LOG.info("phantom.idle: scheduleStop() after " + idleSecsF + "s (clean exit)");
                     mc.scheduleStop();
                 }

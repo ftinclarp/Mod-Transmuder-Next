@@ -784,6 +784,87 @@ public final class MtnLogicBridge {
         }
     }
 
+    /** TURN-49: the 1.7.10 shadow TE's near-player counter ({@code numUsingPlayers} on IronChest TEs,
+     *  {@code numPlayersUsing} on vanilla chest TEs) or -1 when the TE does not expose it. Generic
+     *  reflection over both vanilla 1.7.10 field spellings. */
+    public static int shadowTeUsingPlayers(Object te, ClassLoader cl) {
+        java.lang.reflect.Field f = usingPlayersField(te);
+        if (f == null) return -1;
+        try {
+            Number n = (Number) f.get(te);
+            return n == null ? -1 : n.intValue();
+        } catch (Throwable t) { return -1; }
+    }
+
+    private static java.lang.reflect.Field usingPlayersField(Object te) {
+        if (te == null) return null;
+        for (String name : new String[] { "numUsingPlayers", "numPlayersUsing" }) {
+            try {
+                java.lang.reflect.Field f = null;
+                for (Class<?> c = te.getClass(); c != null && f == null; c = c.getSuperclass()) {
+                    try { f = c.getDeclaredField(name); } catch (NoSuchFieldException ignore) { }
+                }
+                if (f != null) { f.setAccessible(true); return f; }
+            } catch (Throwable ignore) { }
+        }
+        return null;
+    }
+
+    /** Set the shadow TE's {@code numUsingPlayers} to a fixed value (0 = not open). Used to clear a STALE
+     *  open-state left by a missing/unbalanced close in the headless shadow (there are no real players on
+     *  the 1.7.10 side, so any positive count between 1.21.1 interactions is stale). Generic reflection. */
+    private static void setShadowTeUsingPlayers(Object te, ClassLoader cl, int value) {
+        java.lang.reflect.Field f = usingPlayersField(te);
+        if (f == null) return;
+        try {
+            f.set(te, value);
+        } catch (Throwable t) { /* swallowed */ }
+    }
+
+    /** Loggable summary of the shadow TE at the MAPPED position (class + metadata + tier + invSize +
+     *  numUsingPlayers) for the open/upgrade diagnostics. Position-bound. */
+    public static String describeShadowTeState(int x, int y, int z, ClassLoader cl) {
+        Object te = shadowTileEntityAt(x, y, z, cl);
+        if (te == null) return "no shadow TE at (" + x + "," + mapY1710(y) + "," + z + ")";
+        int meta = -1, invSize = -1, using = shadowTeUsingPlayers(te, cl);
+        try {
+            Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+            meta = ((Number) worldCl.getMethod("getBlockMetadata", int.class, int.class, int.class)
+                    .invoke(phantomWorldServer, x, mapY1710(y), z)).intValue();
+            Class<?> invCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.inventory.IInventory");
+            if (invCl.isAssignableFrom(te.getClass())) {
+                invSize = ((Number) invCl.getMethod("getSizeInventory").invoke(te)).intValue();
+            }
+        } catch (Throwable ignore) { }
+        return "te=" + te.getClass().getSimpleName()
+                + " meta=" + meta
+                + " tier=" + resolveShadowTier(te, meta, cl)
+                + " invSize=" + (invSize < 0 ? "?" : invSize)
+                + " numUsingPlayers=" + using;
+    }
+
+    /** TURN-49 (#1/#2): propagate a 1.21.1 container open/close to the 1.7.10 shadow TE so its open state
+     *  ({@code numUsingPlayers}) stays in sync. The 1.7.10 IronChest refuses upgrades while the chest is
+     *  "open" (applyUpgradeItem returns null when numUsingPlayers>0), so closing the 1.21.1 GUI must
+     *  decrement the shadow side, never leave it stuck open. Position-bound to the proxy's mapped pos.
+     *  Server-only (the caller guards the client). */
+    public static void dispatchShadowOpenClose(int x, int y, int z, boolean open) {
+        ClassLoader cl = phantomCL;
+        if (cl == null || phantomWorldServer == null) return;
+        Object te = shadowTileEntityAt(x, y, z, cl);
+        if (te == null) return;
+        try {
+            Method m = te.getClass().getMethod(open ? "openInventory" : "closeInventory");
+            m.invoke(te);
+            LOG.info("phantom.logic: shadow TE " + (open ? "openInventory" : "closeInventory")
+                    + " at (" + x + "," + mapY1710(y) + "," + z + ") — numUsingPlayers="
+                    + shadowTeUsingPlayers(te, cl));
+        } catch (Throwable t) {
+            LOG.warn("phantom.logic: shadow TE " + (open ? "openInventory" : "closeInventory")
+                    + " failed at (" + x + "," + mapY1710(y) + "," + z + "): " + t.getMessage());
+        }
+    }
+
     /**
      * Materialize the 1.7.10 shadow block (+ TileEntity where the bridged 1.7.10 block has one) at the
      * proxy's coords, then sync the 1.21.1 proxy BE (tier/invSize) from it. {@code (x,y,z)} are the
@@ -1021,6 +1102,22 @@ public final class MtnLogicBridge {
                 // Resolve 1.7.10 item from 1.21.1 main hand item's registry ID (generic, no hardcoded names)
                 Object item1710 = resolveItemFrom1211(mainHandItem1211, cl);
                 if (item1710 != null) {
+                    // TURN-49 (#3/#4): BEFORE onItemUseFirst — log the shadow TE state (class/meta/tier/
+                    // invSize/numUsingPlayers) and clear any STALE open-state. The 1.7.10 IronChest cancels
+                    // upgrades while the chest is "open" (applyUpgradeItem returns null when
+                    // numUsingPlayers>0); since the 1.21.1 GUI is closed when a block is clicked, any
+                    // positive count here is a leftover from a previous open whose close was missed (e.g.
+                    // the Bug: the 1.21.1 GUI close never reached the shadow TE). Reset it so the upgrade
+                    // is accepted — deterministic, safe for a headless shadow with no real players.
+                    Object preTe = shadowTileEntityAt(x, y, z, cl);
+                    int preUsing = shadowTeUsingPlayers(preTe, cl);
+                    LOG.info("phantom.logic: dispatchOnUse pre-item shadow TE at (" + x + "," + y + "," + z
+                            + "): " + describeShadowTeState(x, y, z, cl));
+                    if (preUsing > 0) {
+                        setShadowTeUsingPlayers(preTe, cl, 0);
+                        LOG.info("phantom.logic: shadow chest open-state RESET for upgrade (numUsingPlayers "
+                                + preUsing + " -> 0) at (" + x + "," + mapY1710(y) + "," + z + ")");
+                    }
                     LOG.info("phantom.logic: dispatchOnUse found item=" + item1710.getClass().getSimpleName() + ", calling onItemUseFirst");
                     Object stack = itemStackCl.getConstructor(itemCl).newInstance(item1710);
                     int consumedBefore = stackSizeOf(stack, cl);
@@ -1028,6 +1125,8 @@ public final class MtnLogicBridge {
                             itemStackCl, entityPlayerCl, worldCl, int.class, int.class, int.class, int.class, float.class, float.class, float.class);
                     Object result = onItemUseFirst.invoke(item1710, stack, playerStub, shadowWorld,
                             shadowX, mapY1710(shadowY), shadowZ, side, hitX, hitY, hitZ);
+                    LOG.info("phantom.logic: onItemUseFirst returned " + result + " for " + item1710.getClass().getSimpleName()
+                            + " — post-item shadow state: " + describeShadowTeState(x, y, z, cl));
 
                     // MTN-LOGIC-002: Snapshot main hand AFTER + the actually-consumed count (the mod
                     // shrinks the passed stack in place, so its size delta is the real consumption).
@@ -1071,10 +1170,11 @@ public final class MtnLogicBridge {
                                 + ")->after(" + (teAfter == null ? "?" : teAfter.teInvSize + "," + teAfter.teTier) + ")");
                         return true;
                     }
-                    Object fte = shadowTileEntityAt(x, y, z, cl);
-                    LOG.info("phantom.logic: onItemUseFirst returned false (TE="
-                            + (fte == null ? "null" : fte.getClass().getSimpleName())
-                            + ") — falling back to Block.onBlockActivated");
+                    // TURN-49 (#4): explicit fallback decision + state so the human can see exactly why
+                    // the item path failed (open state / tier mismatch / not upgradable).
+                    LOG.info("phantom.logic: onItemUseFirst returned false — FALLBACK to Block.onBlockActivated"
+                            + " [state: " + describeShadowTeState(x, y, z, cl)
+                            + "; item=" + item1710.getClass().getSimpleName() + "]");
                 } else {
                     LOG.info("phantom.logic: dispatchOnUse item path returned false (item not resolved; TE="
                             + (shadowTileEntityAt(x, y, z, cl) == null ? "null" : shadowTileEntityAt(x, y, z, cl).getClass().getSimpleName())

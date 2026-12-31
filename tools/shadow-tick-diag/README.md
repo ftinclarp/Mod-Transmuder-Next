@@ -41,4 +41,12 @@ Headless two-position probe against the REAL shadow server (vanilla chest, emera
    default iron/54 TileEntity on every empty-hand open (the reported A->iron/54 downgrade). The
    guarded idempotent materialize (skip setBlock when the same block is already present) preserves it.
 
+3. `OPEN: PASS - shadow open/close state balances (upgrade no longer blocked)` — the 1.7.10 chest TE's
+   near-player counter is 0, becomes 1 after `openInventory()`, returns to 0 after `closeInventory()`.
+   This is the TURN-49 root cause: `TileEntityIronChest.applyUpgradeItem` returns `null` while
+   `numUsingPlayers > 0` (its bytecode: `getfield numUsingPlayers; ifle ...; else return null`) so
+   `onItemUseFirst` returns false and the upgrade is rejected; an open/close left the count stuck at 1
+   because the 1.21.1 GUI close never reached the shadow TE. The bridge now calls `closeInventory()` on
+   every 1.21.1 container close AND clears any stale positive count before an upgrade.
+
 Run: same as Diag (class `Diag2`).

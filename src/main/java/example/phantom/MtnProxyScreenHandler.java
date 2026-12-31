@@ -63,6 +63,15 @@ public class MtnProxyScreenHandler extends ScreenHandler {
     public int getRows() { return rows; }
     public Inventory getInventory() { return inventory; }
 
+    /** TURN-49 (#2): when the player closes this (custom, >6-row) container, always hand the close to the
+     *  backing inventory ({@code MtnProxyBlockEntity.onClose} -> shadow closeInventory) exactly like the
+     *  vanilla generic handler does — otherwise the 1.7.10 shadow chest would stay "open". */
+    @Override
+    public void onClosed(net.minecraft.entity.player.PlayerEntity player) {
+        this.inventory.onClose(player);
+        super.onClosed(player);
+    }
+
     @Override
     public boolean canUse(PlayerEntity player) {
         return this.inventory.canPlayerUse(player);

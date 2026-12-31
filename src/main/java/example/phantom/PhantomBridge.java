@@ -914,10 +914,11 @@ public class PhantomBridge implements ModInitializer {
         }
         if (extras.length() > 0) System.setProperty("phantom.extraJars", extras.toString());
 
-        // Clear failure when the 1.7.10 runtime is actually requested (selftest / world-driver)
-        // but a required library mod could not be resolved.
+        // Fail fast when the 1.7.10 runtime is actually requested (selftest harness; the world-driver is a
+        // separate testmod class invoked reflectively and is not keyed here) but a required library mod
+        // could not be resolved.
         boolean needPhantom = "true".equalsIgnoreCase(System.getProperty("phantom.selftest", "false"))
-                || "true".equalsIgnoreCase(System.getProperty("phantom.worldDriven", "false"));
+                || !System.getProperty("phantom.world", "").isEmpty();
         List<String> missing = new ArrayList<String>();
         for (String id : LIBRARY_MOD_IDS) {
             if (!resolved.containsKey(id)) missing.add(id);

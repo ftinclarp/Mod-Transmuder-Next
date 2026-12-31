@@ -111,6 +111,22 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
         return invSize;
     }
 
+    /** TURN-49 (#1/#2): the 1.21.1 container GUI was closed — propagate to the 1.7.10 shadow TE so its
+     *  open state ({@code numUsingPlayers}) is decremented. The 1.7.10 IronChest rejects upgrades while a
+     *  chest is "open" (applyUpgradeItem -> null when numUsingPlayers>0), so an unclosed shadow open
+     *  broke every upgrade after the first GUI open/close. Server-only (shadow writes). The open side is
+     *  NOT mirrored here: the 1.7.10 shadow open already happened during the block-activation dispatch of
+     *  the same click, so a second openInventory would double the count. */
+    @Override
+    public void onClose(net.minecraft.entity.player.PlayerEntity player) {
+        try {
+            if (world == null || world.isClient()) return;
+            MtnLogicBridge.dispatchShadowOpenClose(pos.getX(), pos.getY(), pos.getZ(), false);
+        } catch (Throwable t) {
+            LOG.warn("phantom.te: onClose shadow dispatch failed at " + pos + ": " + t.getMessage());
+        }
+    }
+
     /** MTN-LOGIC-005: apply a resolved 1.7.10 TE state (tier + inventory size) to this proxy BE
      *  without re-reading the shadow world (used by the real right-click dispatch). Resize clears
      *  contents, mirroring the chest resize semantics. Returns true if anything changed. */

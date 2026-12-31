@@ -101,6 +101,7 @@ public class Diag2 {
         if (server == null) { log("SERVER FAILED"); System.exit(3); }
         poll(server, 25_000L);
         isolationTest(server);
+        openStateProbe(server);
         System.exit(0);
     }
 
@@ -356,5 +357,50 @@ public class Diag2 {
     static String causeOf(Throwable t) {
         Throwable x = (t instanceof InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
         return x + " :: " + x.getMessage();
+    }
+
+    // ---- TURN-49: shadow chest OPEN/CLOSE state probe ------------------------------------------
+    // The 1.7.10 IronChest refuses upgrades while numUsingPlayers>0 (applyUpgradeItem -> null; verified
+    // in its bytecode: `getfield numUsingPlayers; ifle ...; else return null`) and onItemUseFirst then
+    // returns false. Proves the layer TE open/close mechanics the fix relies on: openInventory() -> 1,
+    // closeInventory() -> 0, and the field read/write the bridge uses to clear a stale open.
+    static void openStateProbe(Object server) throws Exception {
+        Object w0 = world0(server);
+        ClassLoader cl = CL;
+        Class<?> worldCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.world.World");
+        Class<?> blockCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.block.Block");
+        Object reg = blockCl.getField("blockRegistry").get(null);
+        Object blockChest = null;
+        try {
+            java.util.Set<?> keys = (java.util.Set<?>) reg.getClass().getMethod("getKeys").invoke(reg);
+            Method getObject = reg.getClass().getMethod("getObject", Object.class);
+            for (Object k : keys) if (String.valueOf(k).equals("minecraft:chest")) { blockChest = getObject.invoke(reg, k); break; }
+        } catch (Throwable t) { log("OPEN: registry err " + t); }
+        if (blockChest == null) { log("OPEN: ABORT no vanilla chest"); return; }
+        Method setBlock = worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class);
+        Method getTe = worldCl.getMethod("getTileEntity", int.class, int.class, int.class);
+        int mapY = 80;
+        setBlock.invoke(w0, 14, mapY, 14, blockChest, 2, 3);
+        Object te = getTe.invoke(w0, 14, mapY, 14);
+        int before = numUsing(cl, te);
+        te.getClass().getMethod("openInventory").invoke(te);
+        int opened = numUsing(cl, te);
+        te.getClass().getMethod("closeInventory").invoke(te);
+        int closed = numUsing(cl, te);
+        log("OPEN: te=" + te.getClass().getSimpleName() + " numUsingPlayers before=" + before
+            + " after openInventory=" + opened + " after closeInventory=" + closed);
+        boolean pass = before == 0 && opened == 1 && closed == 0;
+        log("OPEN: " + (pass ? "PASS - shadow open/close state balances (upgrade no longer blocked)"
+                             : "FAIL - open/close state not balancing"));
+    }
+    static int numUsing(ClassLoader cl, Object te) {
+        for (String name : new String[] { "numUsingPlayers", "numPlayersUsing" }) {
+            for (Class<?> c = te.getClass(); c != null; c = c.getSuperclass()) {
+                try { java.lang.reflect.Field f = c.getDeclaredField(name); f.setAccessible(true);
+                      return ((Number) f.get(te)).intValue(); } catch (NoSuchFieldException ignore) { }
+                catch (Throwable t) { return -1; }
+            }
+        }
+        return -1;
     }
 }
