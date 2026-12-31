@@ -1638,6 +1638,87 @@ public class PhantomBridge implements ModInitializer {
      *  entry, collapses to the default state — documented) and textures/models are placeholder
      *  defaults (missing-texture model, no crash). Blocks go to BUILDING_BLOCKS, items to
      *  INGREDIENTS. */
+    /** TURN-51 (#3): register one proxy block + BlockItem PER metadata subtype a 1.7.10 block exposes.
+     *  Generic — the subtype list comes from the mod itself (Item.getSubItems); each subtype proxy maps to
+     *  the SAME legacy block registry name + its metadata, so placement/break/use/dispatch materialize the
+     *  right 1.7.10 tier (gold/diamond chest etc.). The base (meta 0) keeps the original registry id. */
+    private static void registerBlockSubtypes(URLClassLoader cl, Object[] facts, boolean hasTE, boolean teBridgeOn,
+            AbstractBlock.Settings bs, String modid, String shortName, String regName, String baseName,
+            java.util.List<Block> teProxyBlocks) {
+        try {
+            java.util.List<Object[]> subs = blockSubtypes(cl, regName);
+            if (subs.size() <= 1) return;   // single-metadata block: the base proxy already covers it
+            int invSize = facts[13] instanceof Number ? ((Number) facts[13]).intValue() : 0;
+            String teSrc = String.valueOf(facts[12]) + "|" + String.valueOf(facts[11]);
+            String chestTier = facts.length >= 17 && facts[16] != null ? String.valueOf(facts[16]) : "";
+            float[] bounds = new float[]{ 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f };
+            if (facts.length >= 23) {
+                for (int i = 0; i < 6; i++) {
+                    Object v = facts[17 + i];
+                    if (v instanceof Number) bounds[i] = ((Number) v).floatValue();
+                }
+            }
+            for (Object[] st : subs) {
+                int meta = ((Number) st[0]).intValue();
+                if (meta == 0) continue;    // base variant stays under the original id
+                Identifier spid = Identifier.of(modid, shortName + "_" + meta);
+                MtnProxyBlock sp = (hasTE && teBridgeOn)
+                        ? new MtnProxyBlock(bs, invSize, teSrc, chestTier, bounds, regName, meta)
+                        : new MtnProxyBlock(bs, 0, "", "", bounds, regName, meta);
+                Registry.register(Registries.BLOCK, spid, sp);
+                if (teProxyBlocks != null) teProxyBlocks.add(sp);   // include in the shared te_proxy BE type
+                String subName = (st.length > 1 && st[1] != null && !String.valueOf(st[1]).isEmpty())
+                        ? String.valueOf(st[1]) : (baseName + " #" + meta);
+                Item spItem = new MtnNamedBlockItem(sp, new Item.Settings(),
+                        MtnVisual.breakLang ? MtnVisual.resolve(shortName + "_" + meta) : subName);
+                Registry.register(Registries.ITEM, spid, spItem);
+                addProxyToCreativeTab(spid, new ItemStack(spItem), true);
+                phantomProxyRegistered.incrementAndGet();
+                LOG.info("phantom.proxy: registered subtype block " + spid
+                        + " <- " + regName + " meta=" + meta + " name='" + subName + "'");
+            }
+        } catch (Throwable t) {
+            LOG.info("phantom.proxy: subtype expansion skipped for " + regName + ": " + t);
+        }
+    }
+
+    /** TURN-51 (#3): reflect the 1.7.10 item's {@code Item.getSubItems} for a block's registry name and
+     *  return per-subtype {metadata, displayName}. Empty list = single-metadata block. */
+    private static java.util.List<Object[]> blockSubtypes(URLClassLoader cl, String regName) {
+        java.util.List<Object[]> out = new java.util.ArrayList<>();
+        try {
+            if (cl == null || regName == null || regName.isEmpty()) return out;
+            Class<?> itemCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.Item");
+            Object itemReg = itemCl.getField("itemRegistry").get(null);
+            Object item = itemReg.getClass().getMethod("getObject", Object.class).invoke(itemReg, regName);
+            if (item == null) return out;
+            Class<?> itemStackCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.item.ItemStack");
+            Class<?> tabsCl = cl.loadClass("mtn.minecraft_layer.net.minecraft.creativetab.CreativeTabs");
+            java.util.List<Object> list = new java.util.ArrayList<>();
+            itemCl.getMethod("getSubItems", itemCl, tabsCl, java.util.List.class)
+                    .invoke(item, item, null, list);
+            java.util.Set<Integer> seen = new java.util.LinkedHashSet<>();
+            for (Object stack : list) {
+                try {
+                    int meta = ((Number) itemStackCl.getMethod("getItemDamage").invoke(stack)).intValue();
+                    if (!seen.add(meta)) continue;
+                    String name = null;
+                    try {
+                        name = String.valueOf(itemStackCl.getMethod(
+                                "getItemStackDisplayName", itemStackCl).invoke(null, stack));
+                    } catch (Throwable ignore) { }
+                    out.add(new Object[]{ meta, name });
+                } catch (Throwable ignore) { }
+            }
+            if (out.size() > 1) {
+                LOG.info("phantom.proxy: blockSubtypes(" + regName + ") -> " + out.size() + " metadata variants");
+            }
+        } catch (Throwable t) {
+            LOG.info("phantom.proxy: blockSubtypes reflect failed for " + regName + ": " + t);
+        }
+        return out;
+    }
+
     private static void registerFabricProxies(URLClassLoader cl) {
         // MTN-TESTGAP-001 invariant: if the 1.21.1 registries are ALREADY frozen when we try to
         // register, every proxy would throw "This registry can't create intrusive holders". That
@@ -1763,6 +1844,14 @@ public class PhantomBridge implements ModInitializer {
                         }
                         Registry.register(Registries.ITEM, pid, proxyItem);
                             addProxyToCreativeTab(pid, new ItemStack(proxyItem), true);
+                            // TURN-51 (#3): metadata subtypes — a 1.7.10 block that exposes multiple
+                            // ItemStack subtypes (ItemBlock.getSubItems -> metadata) gets one proxy block
+                            // + BlockItem PER subtype, so the creative menu shows every variant (gold/
+                            // diamond/... chest) and placing the variant directly materializes the right
+                            // 1.7.10 metadata tier. Generic: subtype list is read reflectively from the
+                            // mod itself (Item.getSubItems), zero per-mod rules.
+                            registerBlockSubtypes(cl, facts, hasTE, teBridgeOn, bs,
+                                    modid, shortName, regName, blockName, teProxyBlocks);
                             Block got = Registries.BLOCK.get(pid);
                             phantomProxyRegistered.incrementAndGet();
                             LOG.info("phantom.proxy: registered 1.21.1 block " + pid

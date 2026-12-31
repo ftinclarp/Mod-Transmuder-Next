@@ -854,11 +854,17 @@ public final class MtnLogicBridge {
         Object te = shadowTileEntityAt(x, y, z, cl);
         if (te == null) return;
         try {
-            Method m = te.getClass().getMethod(open ? "openInventory" : "closeInventory");
-            m.invoke(te);
+            int before = shadowTeUsingPlayers(te, cl);
+            if (open || before > 0) {
+                // TURN-51 (#2): open always +1; close only when the counter is positive (clamp -> never
+                // negative). The 1.21.1 side owns both transitions, so a normal open/close is 0->1->0.
+                Method m = te.getClass().getMethod(open ? "openInventory" : "closeInventory");
+                m.invoke(te);
+            }
             LOG.info("phantom.logic: shadow TE " + (open ? "openInventory" : "closeInventory")
                     + " at (" + x + "," + mapY1710(y) + "," + z + ") — numUsingPlayers="
-                    + shadowTeUsingPlayers(te, cl));
+                    + before + " -> " + shadowTeUsingPlayers(te, cl)
+                    + (open || before > 0 ? "" : " (skipped: already closed)"));
         } catch (Throwable t) {
             LOG.warn("phantom.logic: shadow TE " + (open ? "openInventory" : "closeInventory")
                     + " failed at (" + x + "," + mapY1710(y) + "," + z + "): " + t.getMessage());
@@ -920,10 +926,15 @@ public final class MtnLogicBridge {
             // boolean so a failed write (Y out of 1.7.10 0..255 range, chunk not loaded) is VISIBLE.
             boolean setOk = true;
             if (!already) {
+                // TURN-51 (#3): metadata subtype from the proxy block (single-meta proxies => 0)
+                int legacyMeta = 0;
+                if (proxyBlock1211 instanceof example.phantom.MtnProxyBlock) {
+                    legacyMeta = ((example.phantom.MtnProxyBlock) proxyBlock1211).getLegacyMeta();
+                }
                 Object ret = worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
-                        .invoke(phantomWorldServer, x, sy, z, block, 0, 3);
+                        .invoke(phantomWorldServer, x, sy, z, block, legacyMeta, 3);
                 setOk = !(ret instanceof Boolean) || (Boolean) ret;
-                LOG.info("phantom.logic: materializeShadow setBlock " + blockFullName + " at " + at
+                LOG.info("phantom.logic: materializeShadow setBlock " + blockFullName + " meta=" + legacyMeta + " at " + at
                         + " returned " + setOk);
             } else {
                 LOG.info("phantom.logic: materializeShadow already present (no setBlock) at " + at);
@@ -1220,10 +1231,15 @@ public final class MtnLogicBridge {
                 }
                 int sy = mapY1710(shadowY);
                 if (!alreadyBlock) {
+                    // TURN-51 (#3): metadata subtype from the proxy block (default 0)
+                    int legacyMeta = 0;
+                    if (proxyBlock instanceof example.phantom.MtnProxyBlock) {
+                        legacyMeta = ((example.phantom.MtnProxyBlock) proxyBlock).getLegacyMeta();
+                    }
                     worldCl.getMethod("setBlock", int.class, int.class, int.class, blockCl, int.class, int.class)
-                            .invoke(shadowWorld, shadowX, sy, shadowZ, block, 0, 3);
+                            .invoke(shadowWorld, shadowX, sy, shadowZ, block, legacyMeta, 3);
                     LOG.info("phantom.logic: block-activation setBlock " + blockFullName + " at ("
-                            + shadowX + "," + sy + "," + shadowZ + ") (was " + curBlock + ")");
+                            + shadowX + "," + sy + "," + shadowZ + ") meta=" + legacyMeta + " (was " + curBlock + ")");
                 } else {
                     LOG.info("phantom.logic: block-activation already present (no setBlock; tier/metadata of "
                             + blockFullName + " at (" + shadowX + "," + sy + "," + shadowZ + ") left untouched)");
@@ -2017,6 +2033,11 @@ public final class MtnLogicBridge {
     private static String resolve1710BlockFullName(Object proxyBlock) {
         if (proxyBlock == null) return null;
         try {
+            // TURN-51 (#3): subtype proxy blocks have DISTINCT 1.21.1 registry ids, so the 1.7.10 legacy
+            // name must come from the proxy block itself, never from re-deriving via the registry id.
+            if (proxyBlock instanceof example.phantom.MtnProxyBlock mtnB && !mtnB.getLegacyRegName().isEmpty()) {
+                return mtnB.getLegacyRegName();
+            }
             // Get the 1.21.1 registry ID — this is the same as the 1.7.10 block registry name
             // because PhantomBridge.registerFabricProxies uses the same Identifier for both.
             Identifier id = Registries.BLOCK.getId((net.minecraft.block.Block) proxyBlock);

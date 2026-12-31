@@ -123,22 +123,37 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
     /** MTN-RENDER-002: captured 1.7.10 block bounds {minX,maxX,minY,maxY,minZ,maxZ} (1/16-scale,
      *  0..1 range; full cube when capture unavailable). */
     private final float[] bounds;
+    /** TURN-51 (#3): explicit 1.7.10 registry full name for the legacy block this proxy bridges
+     *  ("ironchest:blockironchest"). Empty -> derived from the 1.21.1 registry id (single-meta blocks).
+     *  Subtype proxy blocks carry the SAME legacy name but different {@link #legacyMeta}; without it the
+     *  reverse mapping (1.21.1 block -> 1.7.10 block) would fail for distinct subtype registry ids. */
+    private final String legacyRegName;
+    /** TURN-51 (#3): the 1.7.10 metadata of this subtype proxy block (0 = default/meta-0 variant). Used
+     *  when materializing/dispatching the shadow so a gold/diamond chest places as the right tier. */
+    private final int legacyMeta;
 
     public MtnProxyBlock(AbstractBlock.Settings settings, int invSize, String teSource) {
-        this(settings, invSize, teSource, "", new float[]{ 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f });
+        this(settings, invSize, teSource, "", new float[]{ 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f }, "", 0);
     }
 
     public MtnProxyBlock(AbstractBlock.Settings settings, int invSize, String teSource, String chestTier) {
-        this(settings, invSize, teSource, chestTier, new float[]{ 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f });
+        this(settings, invSize, teSource, chestTier, new float[]{ 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f }, "", 0);
     }
 
     public MtnProxyBlock(AbstractBlock.Settings settings, int invSize, String teSource, String chestTier, float[] bounds) {
+        this(settings, invSize, teSource, chestTier, bounds, "", 0);
+    }
+
+    public MtnProxyBlock(AbstractBlock.Settings settings, int invSize, String teSource, String chestTier, float[] bounds,
+                         String legacyRegName, int legacyMeta) {
         super(settings);
         this.hasInventory = invSize > 0;   // keep raw before clamping: 0 (non-TE) -> no BE
         this.invSize = MtnProxyBlockEntity.clampSize(invSize);
         this.teSource = teSource == null ? "" : teSource;
         this.chestTier = chestTier == null ? "" : chestTier;
         this.bounds = bounds == null ? new float[]{ 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f } : bounds.clone();
+        this.legacyRegName = legacyRegName == null ? "" : legacyRegName;
+        this.legacyMeta = legacyMeta;
         setDefaultState(this.stateManager.getDefaultState().with(FACING, net.minecraft.util.math.Direction.NORTH));
     }
 
@@ -186,6 +201,16 @@ public class MtnProxyBlock extends Block implements BlockEntityProvider {
 
     private static VoxelShape shapeFromBounds(float[] b) {
         return VoxelShapes.cuboid(b[0], b[2], b[4], b[1], b[3], b[5]);
+    }
+
+    /** TURN-51 (#3): explicit 1.7.10 registry full name this proxy bridges ("" = derive from id). */
+    public String getLegacyRegName() {
+        return legacyRegName;
+    }
+
+    /** TURN-51 (#3): the 1.7.10 metadata subtype this proxy block represents (0 = default). */
+    public int getLegacyMeta() {
+        return legacyMeta;
     }
 
     public String getTeSource() {

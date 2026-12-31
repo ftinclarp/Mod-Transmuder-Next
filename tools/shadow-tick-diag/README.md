@@ -57,14 +57,16 @@ kept ONLY as `MTN-dev-fixtures/ironchest-1.7.10.devMCP-fixture.jar`, outside any
 layer is MCP-named, so a reobf mod's field_*/func_* references must be remapped at load time.
 
 `DiagSrg <srg-jar> <mcpCsv-or-> <layer-jar>` — dry proof of the SRG->MCP remap on the byte-identical real
-jar through the ACTUAL Relocator code path (configured MCP conf wins + bundled `/srgmcp/*.csv` union in the
-transformer jar fills gaps):
+jar through the ACTUAL Relocator code path. TURN-51: an SRG member whose mcp908/stable_12 names disagree is
+resolved by VALIDATING each candidate name+descriptor against the LAYER's declared members (e.g.
+field_72995_K is isClient in mcp908 but isRemote in the layer — the layer wins, generically):
     /usr/lib/jvm/java-21-openjdk/bin/java -cp <transformer.jar>:<DiagSrg-dir> DiagSrg \
         ironchest-1.7.10-6.0.62.742-universal.jar /mnt/Storage/dev/projects/java/mtn/MTN-1.7.10-mcp/mcp/conf \
         <repo>/run/mods/mtn-layer-1.7.10.jar
-    # expect: classes=35 totalFields=166 totalMethods=182 ; TRULY-UNRESOLVED=[] ; RESULT: PASS
-    # (field_150346_d->Blocks.dirt etc. verified at ASM instruction level; the only leftover live SRG refs
-    #  are client-render fields that the LAYER itself declares under the same SRG names -> resolvable)
+    # expect: INVOKED members: pass=134 srg-preserved=4 FAIL=0 ; declaration-only unbound overrides=1
+    #         field_72995_K (World) -> isRemote ; RESULT: PASS
+    # (the 4 srg-preserved are client-render fields the LAYER declares under the same SRG names ->
+    #  resolvable; the 1 unbound-decl func_145818_k_ is a declaration-only override variant never invoked)
 
 Real staging + FML discovery on the SRG jar (mirrors prod): add `--stagemods --regs` to a Diag2 run:
     java -cp <...>/out2 Diag2 <gamedir> <repo>/run/mods <payload> <modsDir-with-only-SRG-jar> \
@@ -73,8 +75,12 @@ Real staging + FML discovery on the SRG jar (mirrors prod): add `--stagemods --r
     #   ironchest-items=[IronChest:BlockIronChest, 10 upgrade items] ; NO NoSuchField/NoSuchMethodError
 
 Merge-count facts (SRG-keyed, side-0 preference; fields/methods):
-mcp908 raw-lines 6502/6504 -> unique-keys 3997/3889 ; mcp_stable_12 4791/4819 unique ;
-merged union 4946/4949 (>= max of sources). 65 field + 88 method conflicts where the two tables name the
-same SRG member differently: the configured mcp908 (layer-naming base) wins; stable_12 fills absent keys.
+mcp908 unique-keys 3997/3889 ; mcp_stable_12 unique 4791/4819 ; union 4946/4949 (>= max). 65 field + 88
+method keys where the two tables name the same SRG member differently are EXPANDED as multiple candidates
+in the bundled /srgmcp union; the Relocator picks the candidate the LAYER declares. Zero static precedence.
+
+TURN-51 note: staging (remapJar) now performs NAMESPACE RELOCATION ONLY (SRG members stay SRG); the
+per-class load-time Relocator — which can consult the loaded layer — does the SRG->MCP remap. The
+`[phantom-relocate]` load logs therefore show the REAL field/method remap counts.
 
 Run: same as Diag (class `Diag2`).

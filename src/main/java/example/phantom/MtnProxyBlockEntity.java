@@ -115,8 +115,8 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
      *  open state ({@code numUsingPlayers}) is decremented. The 1.7.10 IronChest rejects upgrades while a
      *  chest is "open" (applyUpgradeItem -> null when numUsingPlayers>0), so an unclosed shadow open
      *  broke every upgrade after the first GUI open/close. Server-only (shadow writes). The open side is
-     *  NOT mirrored here: the 1.7.10 shadow open already happened during the block-activation dispatch of
-     *  the same click, so a second openInventory would double the count. */
+     *  mirrored by {@link #onOpen} (1.21.1 owns BOTH transitions; the headless shadow contributes ~0 — see
+     *  the -7 drift note there), so a full open/close cycle is 0->1->0. */
     @Override
     public void onClose(net.minecraft.entity.player.PlayerEntity player) {
         try {
@@ -124,6 +124,19 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
             MtnLogicBridge.dispatchShadowOpenClose(pos.getX(), pos.getY(), pos.getZ(), false);
         } catch (Throwable t) {
             LOG.warn("phantom.te: onClose shadow dispatch failed at " + pos + ": " + t.getMessage());
+        }
+    }
+
+    /** TURN-51 (#2): the 1.21.1 container GUI was opened — mirror the open onto the shadow TE (+1) so the
+     *  counter is BALANCED 0->1->0 with {@link #onClose}. Observed drift (numUsingPlayers = -7) proves the
+     *  headless 1.7.10 side contributes ~0 increments, so the 1.21.1 side must own BOTH transitions. */
+    @Override
+    public void onOpen(net.minecraft.entity.player.PlayerEntity player) {
+        try {
+            if (world == null || world.isClient()) return;
+            MtnLogicBridge.dispatchShadowOpenClose(pos.getX(), pos.getY(), pos.getZ(), true);
+        } catch (Throwable t) {
+            LOG.warn("phantom.te: onOpen shadow dispatch failed at " + pos + ": " + t.getMessage());
         }
     }
 
