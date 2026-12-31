@@ -13,13 +13,17 @@ Observed PASS (this repo, 2026-12-30):
   poll t=510ms ws0=WorldServer totalWorldTime=5 serverIsInRunLoop=true
   PASS: server ticked, totalWorldTime=5 after 510ms
 
-Run (needs the repo's 1.7.10 mods dir + extracted payload):
+Run (needs the repo's 1.7.10 mods dir + extracted payload; ALL temp artifacts go on HDD under
+$MTN_TMP/mtn-agent in the project tree — never /tmp tmpfs):
+  export MTN_TMP="${MTN_TMP:-/mnt/Storage/dev/projects/java/mtn/MTN-tmp}"
+  mkdir -p "$MTN_TMP/mtn-agent/payload" "$MTN_TMP/mtn-agent/diag/out" "$MTN_TMP/mtn-agent/diag/game"
   # extract payload once
-  unzip -oq run/mods/mtn-layer-1.7.10.jar 'mtn_payload/*' -d /tmp/mtn-payload
-  mkdir -p /tmp/mtn-diag/out
-  /usr/lib/jvm/java-21-openjdk/bin/javac -d /tmp/mtn-diag/out tools/shadow-tick-diag/Diag.java
-  /usr/lib/jvm/java-21-openjdk/bin/java -Djava.library.path=/tmp/mtn-payload/mtn_payload/1.7.10/natives \
-      -cp /tmp/mtn-diag/out Diag /tmp/gh <repo>/run/mods /tmp/mtn-payload/mtn_payload/1.7.10 /nonexistent --fml
+  unzip -oq run/mods/mtn-layer-1.7.10.jar 'mtn_payload/*' -d "$MTN_TMP/mtn-agent/payload"
+  /usr/lib/jvm/java-21-openjdk/bin/javac -d "$MTN_TMP/mtn-agent/diag/out" tools/shadow-tick-diag/Diag.java
+  /usr/lib/jvm/java-21-openjdk/bin/java -Djava.io.tmpdir="$MTN_TMP" \
+      -Djava.library.path="$MTN_TMP/mtn-agent/payload/mtn_payload/1.7.10/natives" \
+      -cp "$MTN_TMP/mtn-agent/diag/out" Diag "$MTN_TMP/mtn-agent/diag/game" \
+      <repo>/run/mods "$MTN_TMP/mtn-agent/payload/mtn_payload/1.7.10" /nonexistent --fml
   # PASS = "PASS: server ticked"
 
 ## TURN-46: cross-chest isolation + downgrade-mechanism proof (Diag2.java)

@@ -12,6 +12,13 @@ import java.util.List;
  */
 public final class RuntimeConfig {
 
+    /** TURN-47: phantom default game dir lives under the JVM temp root (the MTN scripts set
+     *  {@code -Djava.io.tmpdir} to the HDD {@code $MTN_TMP} in the project tree, so this never lands on
+     *  the /tmp tmpfs) — never a hardcoded {@code /tmp} path. */
+    private static String defaultPhantomGamedir() {
+        return new File(System.getProperty("java.io.tmpdir", "/tmp"), "mtn-phantom-run").getPath();
+    }
+
     /** Relocated phantom class output dir (read-only ref to the 1.7.10 build). */
     public final String classesDir;
     /** MTN-layer-1.7.10 merged payload jar (single-jar mode; replaces forgeJar+classes). */
@@ -56,7 +63,7 @@ public final class RuntimeConfig {
             .jar17(System.getProperty("phantom.jar17", ""))
             .natives(System.getProperty("phantom.natives", ""))
             .assets(System.getProperty("phantom.assets", ""))
-            .gamedir(System.getProperty("phantom.gamedir", "/tmp/phantom-run"))
+            .gamedir(System.getProperty("phantom.gamedir", defaultPhantomGamedir()))
             .modsDir(System.getProperty("phantom.modsDir", ""))
             .modsEntry(System.getProperty("phantom.modsEntry", ""))
             .mcpCsvDir(System.getProperty("phantom.mcpCsvDir", "/mnt/Storage/dev/projects/java/mtn/MTN-1.7.10-mcp/mcp/conf"))
@@ -95,7 +102,7 @@ public final class RuntimeConfig {
     /** Builder (public so hosts may construct explicit configs, e.g. tests). */
     public static final class Builder {
         private String classesDir = "", layerJar = "", forgeJar = "", jar17 = "", natives = "",
-                       assets = "", gamedir = "/tmp/phantom-run", modsDir = "", modsEntry = "",
+                       assets = "", gamedir = RuntimeConfig.defaultPhantomGamedir(), modsDir = "", modsEntry = "",
                        mcpCsvDir = "", classDump = "";
         private final List<String> extraJars = new ArrayList<String>();
         private final List<String> libs = new ArrayList<String>();

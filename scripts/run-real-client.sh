@@ -161,11 +161,11 @@ JAVA="${JAVA:-/usr/lib/jvm/java-21-openjdk/bin/java}"
 PH_FLAGS=()
 for a in "${MYARGS[@]}"; do PH_FLAGS+=("$a"); done
 PH_FLAGSTR="${PH_FLAGS[*]}"
-export JAVA CLASSPATH GAME DISP ASSET_ROOT STAGE AI MTN_CLIENT_XMX PH_FLAGSTR
+export JAVA CLASSPATH GAME DISP ASSET_ROOT STAGE AI MTN_CLIENT_XMX PH_FLAGSTR MTN_TMP
 
 echo "real: launching KnotClient game=$GAME stageModes=$STAGE/mods flags=${PH_FLAGS[*]}"
 setsid bash -c 'cd "$GAME" && exec env DISPLAY="$DISP" WAYLAND_DISPLAY= XDG_SESSION_TYPE=x11 \
-  "$JAVA" -Xmx"$MTN_CLIENT_XMX" -Djava.library.path="$STAGE/natives" $PH_FLAGSTR \
+  "$JAVA" -Xmx"$MTN_CLIENT_XMX" -Djava.io.tmpdir="$MTN_TMP" -Djava.library.path="$STAGE/natives" $PH_FLAGSTR \
   -cp "$CLASSPATH" \
   net.fabricmc.loader.impl.launch.knot.KnotClient \
   --gameDir "$GAME" --assetsDir "$ASSET_ROOT" --assetIndex 17 \

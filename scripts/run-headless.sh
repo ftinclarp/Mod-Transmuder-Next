@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # MTN-HEADLESS-XVFB-001 (v3) — ISOLATED headless 1.21.1 client under a private Xvfb.
 # Isolation (workspace + process group) only; no process detection, no RAM/VRAM gates, no exit-42:
-#   * Every run uses an owned fresh /tmp/mtn-agent/<runid>/ workspace: the MC game dir
+#   * Every run uses an owned fresh $MTN_TMP/mtn-agent/<runid>/ workspace (HDD, in the project tree,
+#     never /tmp tmpfs): the MC game dir
 #     (workingDir), the world (-Dphantom.gamedir) and the 1.7.10 runtime mods (-Dphantom.modsDir)
 #     all live there. Never touches ~/minecraft/instances/*.
 #   * Runs on a private Xvfb display (never DISPLAY=:0), never calls ./gradlew runClient directly.
@@ -13,8 +14,8 @@
 #
 # Usage (from the repo root; everything is forwarded to ./gradlew runClient):
 #   scripts/run-headless.sh -Dphantom.world=12345 -Dphantom.worldDriven=true -Dphantom.selftest=true ...
-# Add -Dphantom.keepWorkspace=true to keep this run's /tmp/mtn-agent/<runid>/ workspace
-# (default: the workspace is removed on exit and /tmp/mtn-agent is pruned to the last 2 dirs).
+# Add -Dphantom.keepWorkspace=true to keep this run's $MTN_TMP/mtn-agent/<runid>/ workspace
+# (default: the workspace is removed on exit and $MTN_TMP/mtn-agent is pruned to the last 2 dirs).
 #
 set -uo pipefail
 
@@ -66,8 +67,10 @@ export DISPLAY="$DISP" WAYLAND_DISPLAY= XDG_SESSION_TYPE=x11 ALSOFT_DRIVERS=null
 # ------------------------------ launch in own process group (R3) --------------------------------
 # Forward every caller arg; add isolation + heap-cap args. --no-daemon -> no separate GradleDaemon.
 # Export our vars so the setsid'd gradle bash sees them (gradle runs in its own process/group).
-export AI GAME MTN_CLIENT_XMX MTN_GUARD_TIMEOUT
+# MTN_TMP is exported so the runClient JVM picks -Djava.io.tmpdir=$MTN_TMP (build.gradle reads it).
+export AI GAME MTN_CLIENT_XMX MTN_GUARD_TIMEOUT MTN_TMP
 setsid bash -c 'exec ./gradlew --no-daemon runClient \
+    -Djava.io.tmpdir="$MTN_TMP" \
     -Dphantom.xmx="$MTN_CLIENT_XMX" \
     -Dphantom.workdir="$GAME" \
     -Dphantom.gamedir="$AI/world" \

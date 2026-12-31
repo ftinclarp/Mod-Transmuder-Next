@@ -102,7 +102,8 @@ Run from the repo root. The payload + extra jars are injected by `runClient` its
 so only the mode flags are needed:
 
 ```sh
-rm -rf /tmp/phantom-fabric-run/relocated-mods
+. ./scripts/mtn-agent-workspace.sh   # defines MTN_TMP (HDD temp root in the project tree)
+rm -rf "$MTN_TMP/mtn-agent/phantom-fabric-run/relocated-mods"
 JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew runClient \
   -Dphantom.runtimeOnly=true
 ```
@@ -303,7 +304,9 @@ Notes verified on this host:
 The agent NEVER touches user processes or user launcher instances:
 
 - **Never touch `~/minecraft/instances/*`** (Prism/FreesmLauncher instances: GTNH, MTN-next, …).
-  All automated runs use an owned, fresh per-run workspace under **`/tmp/mtn-agent/<runid>/`**
+  All automated runs use an owned, fresh per-run workspace under **`$MTN_TMP/mtn-agent/<runid>/`**,
+  with `MTN_TMP` defaulting to **`/mnt/Storage/dev/projects/java/mtn/MTN-tmp`** (the HDD temp root
+  inside the project tree, never the /tmp tmpfs; override via the `MTN_TMP` env var),
   (`game` dir, `world` gamedir, `mods`, `parity/minecraft`, natives). The parity smoke builds its
   own isolated dir and copies the jars there; it references the launcher stand and asset caches
   **read-only** and never points at a user instance.

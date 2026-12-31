@@ -15,6 +15,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 REPO=$PWD
+MTN_TMP="${MTN_TMP:-/mnt/Storage/dev/projects/java/mtn/MTN-tmp}"
+mkdir -p "$MTN_TMP/mtn-agent"
 DUMP="$REPO/reports/jacoco-dump"
 
 [ -f reports/jacoco-phantom.exec ] || { echo "missing reports/jacoco-phantom.exec — run the coverage client first (see reports/COVERAGE.md)"; exit 1; }
@@ -30,10 +32,10 @@ java -jar tools/jacoco/jacococli.jar report reports/jacoco-phantom.exec \
     --name "phantom-1.7.10-in-1.21.1-runClient" \
     --xml reports/jacoco-phantom.xml \
     --csv reports/jacoco-phantom.csv \
-    --html reports/jacoco-phantom-html 2>&1 | tee /tmp/jacoco-report-stage.log
-if grep -q "does not match" /tmp/jacoco-report-stage.log; then
+    --html reports/jacoco-phantom-html 2>&1 | tee "$MTN_TMP/mtn-agent/jacoco-report-stage.log"
+if grep -q "does not match" "$MTN_TMP/mtn-agent/jacoco-report-stage.log"; then
     echo "!! unexpected mismatches:"
-    grep "does not match" /tmp/jacoco-report-stage.log
+    grep "does not match" "$MTN_TMP/mtn-agent/jacoco-report-stage.log"
     exit 1
 fi
 

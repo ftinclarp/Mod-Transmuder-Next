@@ -241,6 +241,11 @@ sourceSets {
 tasks.named("runClient", JavaExec) {
     classpath += sourceSets.testmod.runtimeClasspath
     classpath += sourceSets.testmod.output
+    // TURN-47: the client JVM writes its temp files (launcher/runtime logs, temp worlds) on HDD inside
+    // the project tree ($MTN_TMP), never to /tmp (tmpfs/RAM). MTN_TMP honours the env override; the
+    // fallback is the same path the scripts default to.
+    def mtnTmp = System.getenv("MTN_TMP") ?: "/mnt/Storage/dev/projects/java/mtn/MTN-tmp"
+    systemProperty "java.io.tmpdir", mtnTmp
 }
 // raw dev jar (named), then remap it to intermediary so it resolves against the production jar's
 // (intermediary) main classes — junkLoom 1.8 does not auto-create testmodJar any more.

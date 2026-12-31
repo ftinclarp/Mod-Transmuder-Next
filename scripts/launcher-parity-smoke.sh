@@ -2,7 +2,8 @@
 # MTN-TESTGAP-001 (matrix C) — launcher-parity smoke, ISOLATED (agent workspace + own PGID).
 # Replaces the old freesmlauncher/user-instance launch. This script:
 #   * NEVER touches ~/minecraft/instances/* and never launches the user's launcher.
-#   * Builds an owned fresh /tmp/mtn-agent/<runid>/parity dir (gameDir, mods, config, natives);
+#   * Builds an owned fresh $MTN_TMP/mtn-agent/<runid>/parity dir (HDD, in the project tree; gameDir,
+#     mods, config, natives);
 #     the 7 jars (4 MTN + ironchest + mtnexample + fabric-api) are copied from the repo into the
 #     isolated mods/ folder.
 #   * References the READ-ONLY launcher stand: the vanilla 1.21.1 client jar (gradle neoform cache),
@@ -166,9 +167,9 @@ LOGLATEST="$GAME/logs/latest.log"
 # the captured stdout ($AI/launch.log); assert against that (not logs/latest.log).
 GREPTARGET="$AI/launch.log"
 JAVA="${JAVA:-/usr/lib/jvm/java-21-openjdk/bin/java}"
-export CLASSPATH GAME MTN_CLIENT_XMX DISP AI ASSET_ROOT JAVA
+export CLASSPATH GAME MTN_CLIENT_XMX DISP AI ASSET_ROOT JAVA MTN_TMP
 setsid bash -c 'cd "$GAME" && exec env DISPLAY="$DISP" WAYLAND_DISPLAY= XDG_SESSION_TYPE=x11 \
-  "$JAVA" -Xmx"$MTN_CLIENT_XMX" -Djava.library.path="$GAME/natives" \
+  "$JAVA" -Xmx"$MTN_CLIENT_XMX" -Djava.io.tmpdir="$MTN_TMP" -Djava.library.path="$GAME/natives" \
   -cp "$CLASSPATH" \
   net.fabricmc.loader.impl.launch.knot.KnotClient \
   --gameDir "$GAME" \
