@@ -11,13 +11,15 @@ public class Diag2 {
     static Unsafe U;
     static ClassLoader CL;      // phantom LaunchClassLoader
     static ClassLoader BOOT;    // bootstrap URLClassLoader over same URLs
+    static ClassLoader BOOT2;   // pre-stage base URLClassLoader (sees Relocator before relocation)
     static final List<String> LINE = new ArrayList<>();
     static File GAMEDIR;
+    static boolean withStage, withRegs;   // --stagemods / --regs harness flags
     static void log(String s) { System.out.println("[diag] " + s); LINE.add(s); }
 
     public static void main(String[] args) throws Exception {
         boolean withFml = false, withMods = false;
-        for (String a : args) { if (a.equals("--fml")) withFml = true; if (a.equals("--mods")) withMods = true; }
+        for (String a : args) { if (a.equals("--fml")) withFml = true; if (a.equals("--mods")) withMods = true; if (a.equals("--stagemods")) withStage = true; if (a.equals("--regs")) withRegs = true; }
         Field uf = Unsafe.class.getDeclaredField("theUnsafe"); uf.setAccessible(true); U = (Unsafe) uf.get(null);
 
         GAMEDIR = new File(args[0]); GAMEDIR.mkdirs();
@@ -32,12 +34,33 @@ public class Diag2 {
         File rootjar = new File(payload, "root/minecraft-1.7.10.jar");
         if (rootjar.isFile()) urls.add(rootjar.toURI().toURL());
         List<URL> modsUrls = new ArrayList<>();
+        BOOT2 = new URLClassLoader(urls.toArray(new URL[0]), ClassLoader.getPlatformClassLoader());
         if (withMods) {
             // 1.7.10 @Mod jars go ONLY to modsUrls (relocator SRG->MCP remap); NOT on the base url set
             File modsDir = new File(args[3]);
-            for (String n : new String[]{"ironchest-1.7.10.jar","mtnexample-1.0.jar"}) {
+            for (String n : new String[]{"ironchest-1.7.10-6.0.62.742-universal.jar","ironchest-1.7.10.jar","mtnexample-1.0.jar"}) {
                 File f = new File(modsDir, n); if (f.isFile()) modsUrls.add(f.toURI().toURL());
             }
+        }
+        // TURN-50 --stagemods: mirror the PRODUCTION staging leg (PhantomBridge): pre-relocate the
+        // mod jar (namespace + SRG->MCP via Relocator.remapJar) into game/relocated-mods and put the
+        // RELOCATED copy on the phantom CL URL set so FML's DISCOVERY sees relocated @Mod annotations.
+        if (withMods && withStage && !modsUrls.isEmpty()) {
+            try {
+                Class<?> relCl = BOOT2.loadClass("example.phantom.launch.Relocator");
+                Method remapJar = relCl.getMethod("remapJar", File.class, File.class, String.class);
+                String mcpCsv = System.getProperty("mcpCsv", "/mnt/Storage/dev/projects/java/mtn/MTN-1.7.10-mcp/mcp/conf");
+                File relDir = new File(GAMEDIR, "relocated-mods"); relDir.mkdirs();
+                java.util.List<URL> relUrls = new ArrayList<>();
+                for (Object mu : modsUrls) {
+                    File in = new File(((URL)mu).toURI());
+                    File out = new File(relDir, in.getName());
+                    remapJar.invoke(null, in, out, mcpCsv);
+                    relUrls.add(out.toURI().toURL());
+                }
+                for (URL ru : relUrls) { urls.add(ru); modsUrls.add(ru); }
+                log("staged " + relUrls.size() + " relocated mod jar(s) into " + relDir);
+            } catch (Throwable t) { log("staging ERR: " + t); }
         }
         URL[] urlArray = urls.toArray(new URL[0]);
         BOOT = new URLClassLoader(urlArray, ClassLoader.getPlatformClassLoader());
@@ -87,10 +110,12 @@ public class Diag2 {
         try {
             Class<?> mcfCl = CL.loadClass("mtn.forge_layer.cpw.mods.fml.common.ModContainerFactory");
             Class<?> asmType = CL.loadClass("mtn.internal.asm5.org.objectweb.asm.Type");
-            Object orig = asmType.getMethod("getObjectType", String.class).invoke(null, "cpw/mods/fml/common/Mod");
-            mcfCl.getMethod("registerContainerType", asmType, Class.class)
-                 .invoke(mcfCl.getMethod("instance").invoke(null), orig,
-                         CL.loadClass("mtn.forge_layer.cpw.mods.fml.common.FMLModContainer"));
+            Class<?> fmlMod = CL.loadClass("mtn.forge_layer.cpw.mods.fml.common.FMLModContainer");
+            Object mcf = mcfCl.getMethod("instance").invoke(null);
+            for (String key : new String[] { "cpw/mods/fml/common/Mod", "mtn/forge_layer/cpw/mods/fml/common/Mod" }) {
+                Object t = asmType.getMethod("getObjectType", String.class).invoke(null, key);
+                mcfCl.getMethod("registerContainerType", asmType, Class.class).invoke(mcf, t, fmlMod);
+            }
         } catch (Throwable t) { log("ModContainerFactory type inject err (ok if no mods): " + t); }
         log("bootstrap (Launch/FMLInjectionData/side/sanity) done");
 
@@ -255,6 +280,20 @@ public class Diag2 {
             try { loader.getMethod("initializeMods").invoke(L); log("init/AVAILABLE done"); }
             catch (Throwable t) { log("init ERR: " + causeOf(t)); }
             log("Loader state = " + loader.getMethod("getLoaderState").invoke(L));
+            if (withRegs) {
+                try {
+                    // 1.7.10 registries: GameRegistry.findRegistry / Item.itemRegistry / Block.blockRegistry
+                    Object itemReg = CL.loadClass("mtn.minecraft_layer.net.minecraft.item.Item").getField("itemRegistry").get(null);
+                    Object blockReg = CL.loadClass("mtn.minecraft_layer.net.minecraft.block.Block").getField("blockRegistry").get(null);
+                    java.util.Set<?> ik = (java.util.Set<?>) itemReg.getClass().getMethod("getKeys").invoke(itemReg);
+                    java.util.Set<?> bk = (java.util.Set<?>) blockReg.getClass().getMethod("getKeys").invoke(blockReg);
+                    java.util.List<String> ic = new ArrayList<>(), ib = new ArrayList<>();
+                    for (Object k : ik) if (String.valueOf(k).toLowerCase().contains("ironchest")) ic.add(String.valueOf(k));
+                    for (Object k : bk) if (String.valueOf(k).toLowerCase().contains("ironchest")) ib.add(String.valueOf(k));
+                    log("REGISTRY: itemRegistry=" + ik.size() + " blockRegistry=" + bk.size()
+                        + " ironchest-items=" + ic + " ironchest-blocks=" + ib);
+                } catch (Throwable t) { log("REGISTRY capture err: " + t); }
+            }
         } catch (Throwable t) { log("FML BOOT FAILED: " + causeOf(t)); t.printStackTrace(System.out); }
     }
 

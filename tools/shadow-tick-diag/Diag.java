@@ -35,7 +35,7 @@ public class Diag {
         if (withMods) {
             // 1.7.10 @Mod jars go ONLY to modsUrls (relocator SRG->MCP remap); NOT on the base url set
             File modsDir = new File(args[3]);
-            for (String n : new String[]{"ironchest-1.7.10.jar","mtnexample-1.0.jar"}) {
+            for (String n : new String[]{"ironchest-1.7.10-6.0.62.742-universal.jar","ironchest-1.7.10.jar","mtnexample-1.0.jar"}) {
                 File f = new File(modsDir, n); if (f.isFile()) modsUrls.add(f.toURI().toURL());
             }
         }

@@ -49,4 +49,32 @@ Headless two-position probe against the REAL shadow server (vanilla chest, emera
    because the 1.21.1 GUI close never reached the shadow TE. The bridge now calls `closeInventory()` on
    every 1.21.1 container close AND clears any stale positive count before an upgrade.
 
+## TURN-50: real CurseForge SRG jar (canonical fixture) + SRG->MCP remap proof
+
+The canonical IronChest is now the REAL reobf (SRG) CurseForge jar
+`ironchest-1.7.10-6.0.62.742-universal.jar` (sha256 a300fcf2..., SRG member names; the old dev/MCP jar is
+kept ONLY as `MTN-dev-fixtures/ironchest-1.7.10.devMCP-fixture.jar`, outside any mods/ dir). MTN's shadow
+layer is MCP-named, so a reobf mod's field_*/func_* references must be remapped at load time.
+
+`DiagSrg <srg-jar> <mcpCsv-or-> <layer-jar>` — dry proof of the SRG->MCP remap on the byte-identical real
+jar through the ACTUAL Relocator code path (configured MCP conf wins + bundled `/srgmcp/*.csv` union in the
+transformer jar fills gaps):
+    /usr/lib/jvm/java-21-openjdk/bin/java -cp <transformer.jar>:<DiagSrg-dir> DiagSrg \
+        ironchest-1.7.10-6.0.62.742-universal.jar /mnt/Storage/dev/projects/java/mtn/MTN-1.7.10-mcp/mcp/conf \
+        <repo>/run/mods/mtn-layer-1.7.10.jar
+    # expect: classes=35 totalFields=166 totalMethods=182 ; TRULY-UNRESOLVED=[] ; RESULT: PASS
+    # (field_150346_d->Blocks.dirt etc. verified at ASM instruction level; the only leftover live SRG refs
+    #  are client-render fields that the LAYER itself declares under the same SRG names -> resolvable)
+
+Real staging + FML discovery on the SRG jar (mirrors prod): add `--stagemods --regs` to a Diag2 run:
+    java -cp <...>/out2 Diag2 <gamedir> <repo>/run/mods <payload> <modsDir-with-only-SRG-jar> \
+        <payload> --fml --mods --stagemods --regs
+    # expect: Loader state = AVAILABLE ; REGISTRY itemRegistry=325 blockRegistry=172
+    #   ironchest-items=[IronChest:BlockIronChest, 10 upgrade items] ; NO NoSuchField/NoSuchMethodError
+
+Merge-count facts (SRG-keyed, side-0 preference; fields/methods):
+mcp908 raw-lines 6502/6504 -> unique-keys 3997/3889 ; mcp_stable_12 4791/4819 unique ;
+merged union 4946/4949 (>= max of sources). 65 field + 88 method conflicts where the two tables name the
+same SRG member differently: the configured mcp908 (layer-naming base) wins; stable_12 fills absent keys.
+
 Run: same as Diag (class `Diag2`).
