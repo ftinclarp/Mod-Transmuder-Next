@@ -205,12 +205,10 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
         return teSource;
     }
 
-    /** MTN-RENDER-001: LidOpenable — MtnChestRenderer renders each chest-tier proxy TE with the
-     *  vanilla chest model + tier texture; this is the lid-open progress (0 closed .. 1 open).
-     *  -Dphantom.breakChestLid=true forces 0.0f (RED proof for the lid animation checks). */
+    /** MTN-RENDER-001: LidOpenable — lid-open progress (0 closed .. 1 open). TURN-52: kept for the
+     *  dev harness's BER checks; production renders NOTHING (FAIL-FAST BER, see MtnUnsupported). */
     @Override
     public float getAnimationProgress(float tickDelta) {
-        if (Boolean.parseBoolean(System.getProperty("phantom.breakChestLid", "false"))) return 0.0f;
         return lidAnimator.getProgress(tickDelta);
     }
 
@@ -218,7 +216,6 @@ public class MtnProxyBlockEntity extends BlockEntity implements Inventory, LidOp
     @Override
     public boolean onSyncedBlockEvent(int type, int data) {
         if (type == 1) {
-            if (Boolean.parseBoolean(System.getProperty("phantom.breakChestLid", "false"))) return true;
             lidAnimator.setOpen(data > 0);
             return true;
         }

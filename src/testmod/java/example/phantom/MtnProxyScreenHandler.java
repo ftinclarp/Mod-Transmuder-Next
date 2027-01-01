@@ -17,19 +17,70 @@ import net.minecraft.screen.slot.Slot;
  * bounds for length 90" disconnect. This handler replicates the vanilla generic 9-wide layout for any
  * row count; the row count is baked into the registered per-row {@link ScreenHandlerType} so the
  * client factory reconstructs the same slot grid (and the client screen reads {@link #getRows()}).
- * <p>The server side is constructed via {@link MtnProxyBlock#typeForRows(int)}; the client side via
- * the type's registered factory. Both produce rows*9 + 36 identical slots, so the initial
- * {@code InventoryS2CPacket} maps 1:1.
+ * <p>TURN-52 / GLOBAL FIX Phase 1: this is now a TESTMOD-ONLY class — the production proxy block no
+ * longer opens ANY simulated screen (it FAIL-FASTs via {@link MtnUnsupported#failGui}). The dev
+ * harness (MtnTeChecks / MtnGuiChecks) still exercises this handler + its per-row type registry
+ * (moved here from {@link MtnProxyBlock}) to check the 1.21.1-side UI behaviour in isolation.
  */
 public class MtnProxyScreenHandler extends ScreenHandler {
     public static final int NUM_COLUMNS = 9;
+
+    // ---- per-row screen-handler type registry (moved from MtnProxyBlock, TESTMOD-ONLY now) --------
+    public static net.minecraft.screen.ScreenHandlerType<MtnProxyScreenHandler> GENERIC_9X7;
+    public static net.minecraft.screen.ScreenHandlerType<MtnProxyScreenHandler> GENERIC_9X8;
+    public static net.minecraft.screen.ScreenHandlerType<MtnProxyScreenHandler> GENERIC_9X9;
+    private static final java.util.Map<Integer, ScreenHandlerType<MtnProxyScreenHandler>> BY_ROWS = new java.util.HashMap<>();
+    public static final int MAX_ROWS = MtnProxyBlockEntity.MAX_SIZE / 9;
+
+    public static void initScreenHandlerTypes() {
+        if (!BY_ROWS.isEmpty()) return;
+        for (int r = 7; r <= MAX_ROWS; r++) {
+            BY_ROWS.put(r, registerType("generic_9x" + r, r));
+        }
+        GENERIC_9X7 = BY_ROWS.get(7);
+        GENERIC_9X8 = BY_ROWS.get(8);
+        GENERIC_9X9 = BY_ROWS.get(9);
+    }
+
+    public static java.util.List<ScreenHandlerType<MtnProxyScreenHandler>> proxyScreenHandlerTypes() {
+        initScreenHandlerTypes();
+        java.util.List<ScreenHandlerType<MtnProxyScreenHandler>> out = new java.util.ArrayList<>();
+        for (int r = 7; r <= MAX_ROWS; r++) {
+            ScreenHandlerType<MtnProxyScreenHandler> t = BY_ROWS.get(r);
+            if (t != null) out.add(t);
+        }
+        return out;
+    }
+
+    private static ScreenHandlerType<MtnProxyScreenHandler> registerType(String id, int rows) {
+        ScreenHandlerType<MtnProxyScreenHandler> t =
+                net.minecraft.registry.Registry.register(net.minecraft.registry.Registries.SCREEN_HANDLER,
+                        net.minecraft.util.Identifier.of("phantom", id),
+                        new ScreenHandlerType<>((syncId, playerInventory) ->
+                                new MtnProxyScreenHandler(syncId, playerInventory, rows),
+                                net.minecraft.resource.featuretoggle.FeatureFlags.DEFAULT_ENABLED_FEATURES));
+        BY_ROWS.put(rows, t);
+        return t;
+    }
+
+    public static ScreenHandlerType<MtnProxyScreenHandler> typeForRows(int rows) {
+        initScreenHandlerTypes();
+        return BY_ROWS.get(rows);
+    }
+
+    /** Row count of an open proxy container handler (either the vanilla generic or the custom one). */
+    public static int containerRowsOf(net.minecraft.screen.ScreenHandler h) {
+        if (h instanceof MtnProxyScreenHandler mh) return mh.getRows();
+        if (h instanceof net.minecraft.screen.GenericContainerScreenHandler gh) return gh.getRows();
+        return -1;
+    }
 
     private final Inventory inventory;
     private final int rows;
 
     // ---- client-side factory (called by the registered ScreenHandlerType factory) ----------------
     public MtnProxyScreenHandler(int syncId, PlayerInventory playerInventory, int rows) {
-        this(MtnProxyBlock.typeForRows(rows), syncId, playerInventory, new SimpleInventory(rows * 9), rows);
+        this(typeForRows(rows), syncId, playerInventory, new SimpleInventory(rows * 9), rows);
     }
 
     // ---- server-side (called with the real proxy BE inventory) ----------------------------------

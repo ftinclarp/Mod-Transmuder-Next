@@ -295,12 +295,9 @@ public class PhantomBridge implements ModInitializer {
 
     @Override
     public void onInitialize() {
-        // TURN-35: register the extra 9x7/9x8/9x9 screen-handler types BEFORE any chest container opens.
-        try {
-            MtnProxyBlock.initScreenHandlerTypes();
-        } catch (Throwable t) {
-            LOG.warn("phantom.screen: initScreenHandlerTypes failed: " + t.getMessage());
-        }
+        // TURN-52 / GLOBAL FIX Phase 1: NO simulated screen-handler types are registered in production —
+        // the 1.7.10 GuiContainer FAIL-FASTs (MtnUnsupported). The dev harness keeps its own per-row
+        // handler types in the TESTMOD MtnProxyScreenHandler.
         // MTN-PAYLOAD-001: zero-flag runtime — resolve the 3 1.7.10 library jars as Fabric mod
         // origins, extract the 1.7.10 payload (libs/natives/jar17/mcp-conf) from inside the layer
         // jar into configDir/mtn/1.7.10, seed the -Dphantom.* defaults (overrides still win), and
@@ -781,6 +778,14 @@ public class PhantomBridge implements ModInitializer {
                 // names/icons/container titles captured on the phantom side) before proxies register.
                 MtnVisual.extractAndGenerate(autoDetectedMods, phantomRegistryFacts);
                 registerFabricProxies(cl);
+                // GLOBAL FIX Phase 1: FAIL-FAST probe of the loaded 1.7.10 mods' unsupported client APIs
+                // (TESR bindings, block render types, GuiContainer subclasses) — read-only, logs
+                // "FAIL: unsupported <api> <caller>" and refuses every simulated render/open.
+                try {
+                    MtnUnsupported.probeUnsupported(cl);
+                } catch (Throwable probeT) {
+                    LOG.warn("phantom.unsupported: probe failed (non-fatal): " + probeT.getMessage());
+                }
                 // MTN-LOGIC-001: initialize the 1.7.10 logic dispatch bridge
                 try {
                     MtnLogicBridge.init(cl, null);  // server will be set later by drivePhantomWorld
@@ -1409,20 +1414,15 @@ public class PhantomBridge implements ModInitializer {
         // MTN-RENDER-001: resolve the chest texture tier from the 1.7.10 TE's model texture
         // (TileEntityIronChest.getType().getModelTexture() == "ironchest.png" -> tier "iron").
         try {
-            if (!Boolean.parseBoolean(System.getProperty("phantom.breakChestTexture", "false"))) {
-                Object type = instance.getClass().getMethod("getType").invoke(instance);
-                if (type != null) {
-                    Object mt = type.getClass().getMethod("getModelTexture").invoke(type);
-                    if (mt instanceof String) {
-                        String base = ((String) mt).trim().toLowerCase(java.util.Locale.ROOT);
-                        if (base.endsWith(".png")) base = base.substring(0, base.length() - 4);
-                        if (base.endsWith("chest") && base.length() > 5) base = base.substring(0, base.length() - 5);
-                        if (!base.isEmpty()) out.chestTier = base;
-                    }
+            Object type = instance.getClass().getMethod("getType").invoke(instance);
+            if (type != null) {
+                Object mt = type.getClass().getMethod("getModelTexture").invoke(type);
+                if (mt instanceof String) {
+                    String base = ((String) mt).trim().toLowerCase(java.util.Locale.ROOT);
+                    if (base.endsWith(".png")) base = base.substring(0, base.length() - 4);
+                    if (base.endsWith("chest") && base.length() > 5) base = base.substring(0, base.length() - 5);
+                    if (!base.isEmpty()) out.chestTier = base;
                 }
-            } else {
-                LOG.warn("phantom.te: BREAK-PROOF (-Dphantom.breakChestTexture=true) -> chestTier forced empty for "
-                        + out.teClass);
             }
         } catch (Throwable ignore) { }
         return out;
