@@ -37,9 +37,14 @@ Baseline tag (all four repos): `baseline/pre-shim`.
   transferStackInSlot/onContainerClosed/drawGuiContainerBackgroundLayer), ResourceLocation/texture
   constants, `registerIcons`, `getSubBlocks`, `getRenderType`, IGuiHandler, item render helper.
   No behavior (`tools/ManifestScanner.java` in the transformer repo).
-- **Phase 3+**: transport the manifest to the boundary; implement the boundary shim
-  inside the layer for the client APIs the mod actually needs, still without touching mod
-  classes.
+- **Phase 3**: client API shims at the boundary. Step 3.0 (done): the real render path is the
+  TileEntitySpecialRenderer (`TileEntityIronChestRenderer.render` via
+  `TileEntityRendererDispatcher.renderTileEntity`) for placed/animated blocks, and the
+  TileEntityRendererChestHelper item path (`IronChestRenderHelper.renderChest`) for items/creative
+  icons — the mod registers NO ISimpleBlockRenderingHandler (proven by load-time call counters,
+  `reports/MTN-GLOBAL-FIX-003-Phase3-step30.md`). Steps 3.1+ implement the shim (Tessellator /
+  GL11-subset / bindTexture / FontRenderer / Gui → host buffer + MatrixStack), 3.3 runtime slot
+  capture, 3.4 icons — still never touching mod classes.
 
 ## Invariants that must hold
 
