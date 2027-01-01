@@ -32,9 +32,11 @@ Baseline tag (all four repos): `baseline/pre-shim`.
   generic 9xN screen-handler behavior, `-Dphantom.breakChest*` hooks) from the prod
   path; fail-fast in the proxy BE renderer and screen registration; real-client FAIL log
   naming the actual unsupported classes; gap list (no re-implementation).
-- **Phase 2 (next commit)**: ASM-tree manifest scanner (wiring only) → `MTN-mod-manifest`:
-  TESR bindings, GuiContainer/Container/Slot coords, ResourceLocation constants,
-  `registerIcons`, `getSubItems`, `getRenderType`. No behavior.
+- **Phase 2 (committed)**: ASM-tree manifest scanner (wiring only) → `reports/MTN-mod-manifest.json`:
+  TESR bindings (class + render methods + bound TE), GuiContainer/Container (+ MCP names for
+  transferStackInSlot/onContainerClosed/drawGuiContainerBackgroundLayer), ResourceLocation/texture
+  constants, `registerIcons`, `getSubBlocks`, `getRenderType`, IGuiHandler, item render helper.
+  No behavior (`tools/ManifestScanner.java` in the transformer repo).
 - **Phase 3+**: transport the manifest to the boundary; implement the boundary shim
   inside the layer for the client APIs the mod actually needs, still without touching mod
   classes.

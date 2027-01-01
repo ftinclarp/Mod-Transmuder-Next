@@ -1,0 +1,16 @@
+{
+  "scanner": "ManifestScanner (GLOBAL FIX Phase 2, wiring-only)",
+  "jar": "/mnt/Storage/dev/projects/java/mtn/MTN-tmp/mtn-agent/diag/srgmods/ironchest-1.7.10-6.0.62.742-universal.jar",
+  "mods": [
+    {
+      "blocks": [{"cls": "cpw.mods.ironchest.BlockIronChest", "renderType": 22, "registerIcons": [], "getSubBlocks(mcp)": "getSubBlocks", "tileEntities": []}],
+      "tesr": [{"cls": "cpw.mods.ironchest.client.TileEntityIronChestRenderer", "renderers": ["{srg='render' desc='(Lcpw/mods/ironchest/TileEntityIronChest;DDDF)V' mcp='render'}", "{srg='func_147500_a' desc='(Lnet/minecraft/tileentity/TileEntity;DDDF)V' mcp='renderTileEntityAt'}"], "textures": ["ironchest", "textures/model/"], "binds": ["cpw.mods.ironchest.TileEntityIronChest"]}],
+      "guis": [{"cls": "cpw.mods.ironchest.client.GUIChest", "super": "net.minecraft.client.gui.inventory.GuiContainer", "sizes": [], "backgroundMethod": "drawGuiContainerBackgroundLayer"}],
+      "containers": [{"cls": "cpw.mods.ironchest.ContainerIronChest", "slotCoords": [], "transferStack(mcp)": "transferStackInSlot", "onContainerClosed(mcp)": "onContainerClosed"}],
+      "tileEntities": ["cpw.mods.ironchest.TileEntityObsidianChest", "cpw.mods.ironchest.TileEntitySilverChest", "cpw.mods.ironchest.TileEntityDiamondChest", "cpw.mods.ironchest.TileEntityCopperChest", "cpw.mods.ironchest.TileEntityDirtChest", "cpw.mods.ironchest.TileEntityCrystalChest", "cpw.mods.ironchest.TileEntityGoldChest", "cpw.mods.ironchest.TileEntityIronChest"],
+      "guiHandlers": [{"cls": "cpw.mods.ironchest.CommonProxy", "serverReturns": "Ljava.lang.Object;", "clientReturns": "Ljava.lang.Object;"}],
+      "itemRenderHelper": "cpw.mods.ironchest.client.IronChestRenderHelper",
+      "textures": ["Envelope: Point not valid (", "Extended Module: ", "Usage: java ibxm.Player <module file>", "ProTracker: Unrecognised module format!", "ProTracker: Instrument ", "ScreamTracker3: Packed samples not supported!", "ScreamTracker3: Stereo samples not supported!", "ScreamTracker3: Signed 16-bit samples not supported!", "ScreamTracker3: Not an S3M file!", "ScreamTracker3: Module has been truncated!", "tile.ironchest:", "dirtchest", "book.ironchest:dirtchest9000.title", "book.ironchest:dirtchest9000.page1", "book.ironchest:dirtchest9000.page2", "book.ironchest:dirtchest9000.page3", "book.ironchest:dirtchest9000.page4", "book.ironchest:dirtchest9000.page5", "ironchest:", "random.chestopen", "random.chestclosed", "Normal chest to Iron Chest Upgrade", "Normal chest to Copper Chest Upgrade", "chestWood", "ironchest:%s_%s", "ironchest.png", "goldchest.png", "diamondchest.png", "copperchest.png", "silverchest.png", "crystalchest.png", "obsidianchest.png", "dirtchest.png", "textures/gui/ironcontainer.png", "ironchest", "textures/gui/coppercontainer.png", "textures/gui/silvercontainer.png", "textures/gui/goldcontainer.png", "textures/gui/diamondcontainer.png", "textures/gui/dirtcontainer.png", "textures/model/"]
+    }
+  ]
+}
